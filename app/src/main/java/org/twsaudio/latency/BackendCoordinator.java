@@ -2,9 +2,12 @@
 package org.twsaudio.latency;
 
 import android.app.BroadcastOptions;
+import android.bluetooth.BluetoothAdapter;
+import android.database.ContentObserver;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -30,7 +33,6 @@ import rikka.shizuku.Shizuku;
 final class BackendCoordinator {
     enum Mode { DIRECT, SCENE }
     static final String PREFS = "preferences", PACKAGE = "package";
-    private static final String DIRECT_PENDING_BOOT = "direct_pending_boot";
     private static BackendCoordinator instance;
 
     private final Context app;
@@ -43,6 +45,15 @@ final class BackendCoordinator {
     private Mode running;
     private boolean writing;
     private Runnable queuedToggle;
+    private final boolean[] stale = {true, true};
+    private String lastOperation;
+    private final Runnable directChanged = () -> {
+        invalidate(Mode.DIRECT);
+        BackendState.Snapshot scene = states[Mode.SCENE.ordinal()];
+        if (scene != null && (scene.action == Protocol.ON || scene.state == BackendState.EXTERNAL)) invalidate(Mode.SCENE);
+        notifyChanged();
+    };
+    private final Runnable sceneChanged = () -> invalidate(Mode.SCENE);
 
     static BackendCoordinator get(Context context) {
         if (instance == null) instance = new BackendCoordinator(context.getApplicationContext());
@@ -53,18 +64,64 @@ final class BackendCoordinator {
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         Shizuku.addBinderReceivedListener(() -> main.post(this::onShizukuChanged));
         Shizuku.addBinderDeadListener(() -> main.post(this::onShizukuChanged));
+        IntentFilter bluetooth = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+        bluetooth.addAction(Protocol.CHANGED);
+        app.registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                if (!Protocol.CHANGED.equals(i.getAction()) || (Build.VERSION.SDK_INT >= Protocol.DIRECT_MIN_API
+                        && Protocol.BLUETOOTH.equals(getSentFromPackage()))) {
+                    main.removeCallbacks(directChanged);
+                    main.postDelayed(directChanged, 250);
+                }
+            }
+        }, bluetooth, "android.permission.BLUETOOTH_PRIVILEGED", null, Context.RECEIVER_EXPORTED);
+        ContentObserver game = new ContentObserver(main) {
+            @Override public void onChange(boolean selfChange) {
+                main.removeCallbacks(sceneChanged);
+                main.postDelayed(sceneChanged, 300);
+            }
+        };
+        app.getContentResolver().registerContentObserver(Settings.System.getUriFor(Protocol.MODE), false, game);
+        app.getContentResolver().registerContentObserver(Settings.System.getUriFor(Protocol.GAME), false, game);
+        app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Protocol.MODE), false, game);
     }
     private void onShizukuChanged() {
-        states[Mode.SCENE.ordinal()] = null;
-        if (observes(Mode.SCENE)) refresh(Mode.SCENE);
+        invalidate(Mode.SCENE);
+    }
+    private void invalidate(Mode mode) {
+        stale[mode.ordinal()] = true;
+        if (observes(mode) && (running != mode || writing)) refresh(mode);
     }
     void observe(Runnable listener, Supplier<Mode> mode) { observers.put(listener, mode); }
+    void ensure(Mode mode) {
+        if (running != mode && (stale[mode.ordinal()] || states[mode.ordinal()] == null)) refresh(mode);
+    }
+    String lastOperation() { return lastOperation; }
+    void configureDirect(int rules, String packages, boolean paused, Consumer<BackendState.Snapshot> done) {
+        if (busy()) { done.accept(result(BackendState.BUSY, "正在操作，请重试设置")); return; }
+        DirectConfig.saveRules(app, rules, packages, paused);
+        stale[Mode.SCENE.ordinal()] = true;
+        running = Mode.DIRECT;
+        stale[Mode.DIRECT.ordinal()] = false;
+        writing = true;
+        notifyChanged();
+        execute(Mode.DIRECT, Protocol.CONFIG, reply -> {
+            Consumer<BackendState.Snapshot> configured = result -> {
+                lastOperation = "LSPosed · 自动化设置已保存 · " + result.state.title
+                        + (result.detail == null ? "" : "\n" + result.detail);
+                done.accept(result);
+            };
+            if (reply.state == BackendState.PENDING) checkDirect(SystemClock.elapsedRealtime(), configured);
+            else finish(Mode.DIRECT, reply, configured);
+        });
+    }
     private boolean observes(Mode mode) { return observers.values().stream().anyMatch(observer -> observer.get() == mode); }
     void remove(Runnable listener) { observers.remove(listener); }
     private void notifyChanged() { for (Runnable observer : new ArrayList<>(observers.keySet())) observer.run(); }
     boolean busy() { return running != null; }
     BackendState.Snapshot state(Mode mode) {
-        if (running == mode) return result(writing ? BackendState.WORKING : BackendState.READING, "");
+        if (running == mode && (writing || states[mode.ordinal()] == null))
+            return result(writing ? BackendState.WORKING : BackendState.READING, "");
         BackendState.Snapshot current = states[mode.ordinal()];
         if (current == null) return result(BackendState.UNKNOWN, "");
         BackendState.Snapshot blocked = current.action == Protocol.ON ? interlock(mode) : null;
@@ -72,8 +129,10 @@ final class BackendCoordinator {
     }
     void refresh(Mode mode) {
         if (busy()) { queuedReads.add(mode); return; }
+        queuedReads.remove(mode);
         running = mode;
         writing = false;
+        stale[mode.ordinal()] = false;
         notifyChanged();
         execute(mode, Protocol.STATUS, reply -> finish(mode, reply, null));
     }
@@ -91,6 +150,7 @@ final class BackendCoordinator {
     private void startWrite(Mode mode, int requested, Consumer<BackendState.Snapshot> done) {
         if (busy()) { if (done != null) done.accept(result(BackendState.BUSY, "请稍后重试")); return; }
         running = mode;
+        stale[mode.ordinal()] = false;
         writing = true;
         notifyChanged();
         // A tile never chooses an action from a cached color; resolve fresh state under this same lock.
@@ -103,34 +163,62 @@ final class BackendCoordinator {
     private void write(Mode mode, int verb, Consumer<BackendState.Snapshot> done) {
         BackendState.Snapshot blocked = verb == Protocol.ON ? interlock(mode) : null;
         if (blocked != null) { finish(mode, blocked, done); return; }
+        long started = SystemClock.elapsedRealtime();
+        if (mode == Mode.SCENE && !DirectConfig.beginScene(app, verb == Protocol.ON)) {
+            finish(mode, result(BackendState.BLOCKED, "请先关闭 LSPosed 直切或暂停自动化"), done);
+            return;
+        }
+        Consumer<BackendState.Snapshot> record = reply -> {
+            if (mode == Mode.SCENE) DirectConfig.endScene();
+            lastOperation = (mode == Mode.DIRECT ? "LSPosed" : "Shizuku") + " · "
+                    + (verb == Protocol.ON ? "开启" : "关闭") + " · " + reply.state.title
+                    + (reply.detail == null || reply.detail.isEmpty() ? "" : "\n" + reply.detail)
+                    + "\n耗时 " + (SystemClock.elapsedRealtime() - started) + " ms";
+            if (done != null) done.accept(reply);
+        };
         execute(mode, verb, reply -> {
             Mode other = mode == Mode.DIRECT ? Mode.SCENE : Mode.DIRECT;
-            states[other.ordinal()] = null;
+            stale[other.ordinal()] = true;
             if (observes(other)) queuedReads.add(other);
-            if (mode == Mode.DIRECT && reply.state == BackendState.PENDING) checkDirect(0, done);
-            else if (mode == Mode.DIRECT && reply.state == BackendState.FAILED) {
-                execute(mode, Protocol.STATUS, latest -> finish(mode, new BackendState.Snapshot(latest.state,
-                        latest.action >= 0 ? latest.detail : reply.detail, latest.action), done));
-            }
+            if (mode == Mode.DIRECT && reply.state == BackendState.PENDING) checkDirect(started, record);
             else if (mode == Mode.SCENE && reply.state == BackendState.FAILED && SceneClient.hasJournal(app)) {
                 execute(mode, Protocol.STATUS, latest -> finish(mode, latest.action == Protocol.OFF
-                        ? new BackendState.Snapshot(latest.state, reply.detail, Protocol.OFF) : reply, done));
-            } else finish(mode, reply, done);
+                        ? new BackendState.Snapshot(latest.state, reply.detail, Protocol.OFF) : reply, record));
+            } else finish(mode, reply, record);
         });
     }
-    private void checkDirect(int attempt, Consumer<BackendState.Snapshot> done) {
-        main.postDelayed(() -> execute(Mode.DIRECT, Protocol.STATUS, reply -> {
-            if (attempt < 2 && (reply.state == BackendState.PENDING || reply.state == BackendState.BUSY))
-                checkDirect(attempt + 1, done);
-            else finish(Mode.DIRECT, reply, done);
-        }), attempt == 0 ? 350 : 850);
+    private void checkDirect(long started, Consumer<BackendState.Snapshot> done) {
+        final class Confirmation implements Runnable {
+            boolean complete;
+            final Runnable timeout = () -> finishOnce(new BackendState.Snapshot(BackendState.FAILED,
+                    "未确认编码切换，可重试关闭", Protocol.OFF));
+            void finishOnce(BackendState.Snapshot reply) {
+                if (complete) return;
+                complete = true;
+                main.removeCallbacks(this);
+                main.removeCallbacks(timeout);
+                finish(Mode.DIRECT, reply, done);
+            }
+            @Override public void run() {
+                if (complete) return;
+                execute(Mode.DIRECT, Protocol.STATUS, reply -> {
+                    if (complete) return;
+                    if (reply.state == BackendState.PENDING || reply.state == BackendState.BUSY) main.postDelayed(this, 600);
+                    else finishOnce(reply);
+                });
+            }
+        }
+        Confirmation check = new Confirmation();
+        main.postDelayed(check.timeout, Math.max(0, 6000 - (SystemClock.elapsedRealtime() - started)));
+        main.postDelayed(check, 600);
     }
     private void finish(Mode mode, BackendState.Snapshot reply, Consumer<BackendState.Snapshot> done) {
         states[mode.ordinal()] = reply;
+        if (stale[mode.ordinal()] && observes(mode)) queuedReads.add(mode);
         running = null;
         writing = false;
+        if (done != null) done.accept(reply);
         notifyChanged();
-        if (done != null) done.accept(state(mode));
         if (!busy() && queuedToggle != null) {
             Runnable next = queuedToggle;
             queuedToggle = null;
@@ -165,13 +253,6 @@ final class BackendCoordinator {
         if (Build.VERSION.SDK_INT < Protocol.DIRECT_MIN_API) {
             main.post(() -> done.accept(result(BackendState.INCOMPATIBLE, "直切需要 Android 14 或更新版本"))); return;
         }
-        int now = verb == Protocol.ON ? bootCount() : -1;
-        int before = prefs.getInt(DIRECT_PENDING_BOOT, -1);
-        boolean newMarker = verb == Protocol.ON && (!prefs.contains(DIRECT_PENDING_BOOT)
-                || (before >= 0 && now >= 0 && before != now));
-        if (verb == Protocol.ON && !prefs.edit().putInt(DIRECT_PENDING_BOOT, now).commit()) {
-            main.post(() -> done.accept(result(BackendState.FAILED, "无法保存直切记录"))); return;
-        }
         Intent i = new Intent(Protocol.ACTION).setPackage(Protocol.BLUETOOTH).putExtra(Protocol.TOKEN, verb)
                 .putExtra("elapsed", SystemClock.elapsedRealtime());
         BroadcastOptions options = BroadcastOptions.makeBasic();
@@ -193,9 +274,6 @@ final class BackendCoordinator {
                 BackendState answer;
                 try { answer = BackendState.valueOf(extras.getString(Protocol.RESULT_STATE, "UNKNOWN")); }
                 catch (IllegalArgumentException e) { answer = BackendState.UNKNOWN; }
-                if (extras.getBoolean(Protocol.DIRECT_IDLE)
-                        || (newMarker && !extras.getBoolean(Protocol.DIRECT_ATTEMPTED, true)))
-                    prefs.edit().remove(DIRECT_PENDING_BOOT).commit();
                 finish(new BackendState.Snapshot(answer, getResultData(), extras.getInt(Protocol.RESULT_ACTION, -1)));
             }
         }
@@ -205,18 +283,11 @@ final class BackendCoordinator {
             main.postDelayed(reply, 6500);
         } catch (RuntimeException e) { main.post(reply); }
     }
-    private int bootCount() {
-        try { return Settings.Global.getInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, -1); }
-        catch (RuntimeException e) { return -1; }
-    }
     private BackendState.Snapshot interlock(Mode mode) {
         if (mode == Mode.DIRECT && SceneClient.hasJournal(app))
             return result(BackendState.BLOCKED, "请先关闭 Shizuku 场景");
-        if (mode == Mode.SCENE && prefs.contains(DIRECT_PENDING_BOOT)) {
-            int before = prefs.getInt(DIRECT_PENDING_BOOT, -1), now = bootCount();
-            if (before < 0 || now < 0 || before == now)
-                return result(BackendState.BLOCKED, "请先关闭 LSPosed 直切");
-        }
+        if (mode == Mode.SCENE && DirectConfig.blocksScene(app))
+            return result(BackendState.BLOCKED, "请先关闭 LSPosed 直切或暂停自动化");
         return null;
     }
     static BackendState.Snapshot scenePrerequisite() {

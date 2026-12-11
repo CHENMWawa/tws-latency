@@ -43,16 +43,19 @@ def main():
         require(all(re.fullmatch(r'(?:AndroidManifest\.xml|resources\.arsc|classes\d*\.dex|res/drawable/ic_(?:app|tile_direct|tile_scene|home|info)\.xml|assets/(?:xposed_init|LICENSE\.txt|Shizuku-API-MIT\.txt|THIRD_PARTY\.txt))', n) for n in names), 'unexpected material in APK')
         require(z.read('assets/xposed_init').strip() == b'org.twsaudio.latency.BluetoothHook', 'bad module entry')
         classes = {c for n in names if re.fullmatch(r'classes\d*\.dex', n) for c in dex_classes(z.read(n))}
-        require({'Lorg/twsaudio/latency/' + c + ';' for c in ('MainActivity', 'BluetoothHook', 'SceneService', 'SceneController', 'SceneClient', 'BackendCoordinator', 'LatencyTile', 'DirectTileService', 'SceneTileService')} <= classes, 'missing backends/UI')
+        require({'Lorg/twsaudio/latency/' + c + ';' for c in ('MainActivity', 'BluetoothHook', 'SceneService', 'SceneController', 'SceneClient', 'BackendCoordinator', 'LatencyTile', 'DirectTileService', 'SceneTileService', 'DirectConfig', 'DirectPolicy')} <= classes, 'missing backends/UI')
         require({'Lrikka/shizuku/Shizuku;', 'Lrikka/shizuku/ShizukuProvider;', 'Lmoe/shizuku/server/IShizukuService;'} <= classes, 'missing Shizuku packages')
         require(not any(c.startswith('Lde/robv/android/xposed/') for c in classes), 'Xposed stubs must not be packaged')
     meta = badging.read_text()
     require("name='org.twsaudio.latency'" in meta and "sdkVersion:'33'" in meta and "targetSdkVersion:'35'" in meta, 'wrong package or API levels')
     require(set(re.findall(r"^uses-permission: name='([^']+)'", meta, re.M)) == {
         'moe.shizuku.manager.permission.API_V23', 'org.twsaudio.latency.permission.DIRECT',
+        'android.permission.PACKAGE_USAGE_STATS',
     }, 'unexpected permission declaration')
-    require("versionCode='2'" in meta and "versionName='0.2.0-rc1'" in meta, 'wrong release version')
+    require("versionCode='3'" in meta and "versionName='0.3.0-rc1'" in meta, 'wrong release version')
     tree = manifest.read_text()
+    require('".DirectConfig"' in tree and '"org.twsaudio.latency.directconfig"' in tree,
+            'missing direct config provider')
     services = re.findall(r'^ {6}E: service \(.*?\n(.*?)(?=^ {6}E:|\Z)', tree, re.M | re.S)
     require(len(services) == 2, 'expected exactly two Android services')
     icon_ids = set()

@@ -19,8 +19,9 @@ pkg=$src/java/org/twsaudio/latency
 classpath="$deps/android-compile.jar:$deps/xposed.jar:$deps/api.jar:$deps/provider.jar:$deps/shared.jar:$deps/aidl.jar:$deps/annotation.jar"
 mkdir -p "$work"/{tests,classes,dex}
 "$JAVA" -jar "$deps/ecj.jar" -17 -encoding UTF-8 -proc:none -d "$work/tests" \
-    "$pkg/Protocol.java" "$pkg/BackendState.java" "$pkg/SceneController.java" tests/SceneControllerTest.java
+    "$pkg/Protocol.java" "$pkg/BackendState.java" "$pkg/SceneController.java" "$pkg/DirectPolicy.java" tests/*.java
 "$JAVA" -cp "$work/tests" org.twsaudio.latency.SceneControllerTest
+"$JAVA" -cp "$work/tests" org.twsaudio.latency.DirectPolicyTest
 "$AAPT" package -f -m -J "$work" -M "$src/AndroidManifest.xml" -S "$src/res" -I "$deps/res-platform.jar"
 "$JAVA" -jar "$deps/ecj.jar" -17 -encoding UTF-8 -proc:none -g:source,lines \
     -classpath "$classpath" -d "$work/classes" "$pkg"/*.java "$work/org/twsaudio/latency/R.java"

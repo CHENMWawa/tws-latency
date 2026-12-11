@@ -6,7 +6,7 @@ enum BackendState {
     UNKNOWN("状态未知"), READING("读取中"), WORKING("切换中"),
     OFF("已关闭"), ON("已开启"), SCENE("场景已开启"), PENDING("等待蓝牙切换"),
     CLEANUP("待恢复"), EXTERNAL("其他入口已开启"), BUSY("蓝牙忙"),
-    NO_ROUTE("未连接耳机"), BLOCKED("暂不可切换"), INCOMPATIBLE("接口不兼容"),
+    NO_ROUTE("无蓝牙媒体输出"), BLOCKED("暂不可切换"), INCOMPATIBLE("接口不兼容"),
     DIRECT_OFFLINE("LSPosed 未应答"), SCENE_OFFLINE("Shizuku 未连接"),
     AUTH("等待授权"), FAILED("操作未确认");
 

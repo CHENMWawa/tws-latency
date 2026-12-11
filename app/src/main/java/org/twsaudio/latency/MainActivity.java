@@ -4,7 +4,11 @@ package org.twsaudio.latency;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.StatusBarManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.pm.ResolveInfo;
+import android.provider.Settings;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -28,6 +32,11 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
@@ -35,10 +44,10 @@ public final class MainActivity extends Activity {
     private BackendCoordinator backend;
     private BackendCoordinator.Mode mode;
     private boolean about;
-    private LinearLayout segment, sceneBox;
+    private LinearLayout segment, sceneBox, automationBox;
     private View home, aboutPage;
-    private TextView header, status, detail, packageText;
-    private Button direct, scene, homeNav, aboutNav, primary, refresh, addDirect, addScene;
+    private TextView header, status, detail, packageText, automationStatus;
+    private Button direct, scene, homeNav, aboutNav, primary, refresh, addDirect, addScene, automationEdit, automationPause, diagnostic;
     private ImageView indicator;
     private ProgressBar progress;
     private int bg, surface, surface2, ink, muted, accent, onAccent, selected, onSelected, good, goodBg, amber, amberBg;
@@ -62,7 +71,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         backend.observe(observer, () -> about ? null : mode);
-        if (!about) backend.refresh(mode);
+        if (!about) backend.ensure(mode);
         render();
     }
     @Override protected void onPause() { backend.remove(observer); super.onPause(); }
@@ -71,7 +80,9 @@ public final class MainActivity extends Activity {
         out.putBoolean("about", about); out.putString("mode", mode.name()); super.onSaveInstanceState(out);
     }
     @Override protected void onNewIntent(Intent i) {
-        super.onNewIntent(i); setIntent(i); applyIntent(i); render();
+        super.onNewIntent(i); setIntent(i); applyIntent(i);
+        if (!about) backend.ensure(mode);
+        render();
     }
     private void applyIntent(Intent i) {
         String open = i.getStringExtra(LatencyTile.OPEN_MODE);
@@ -81,12 +92,12 @@ public final class MainActivity extends Activity {
     private void choose(BackendCoordinator.Mode next) {
         mode = next;
         backend.prefs.edit().putBoolean("scene", isScene()).apply();
-        backend.refresh(mode); render();
+        backend.ensure(mode); render();
     }
     private void navigate(boolean showAbout) {
         if (about == showAbout) return;
         about = showAbout;
-        if (!about) backend.refresh(mode);
+        if (!about) backend.ensure(mode);
         render();
     }
     private boolean isScene() { return mode == BackendCoordinator.Mode.SCENE; }
@@ -125,6 +136,17 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams ref = new LinearLayout.LayoutParams(-2, -2); ref.setMarginStart(dp(8)); buttons.addView(refresh, ref);
         style(refresh, surface2, ink);
 
+        automationBox = card(homeContent);
+        automationBox.addView(text("LSPosed 自动化", 16, ink, true));
+        automationStatus = text("", 14, muted, false);
+        automationStatus.setPadding(0, dp(5), 0, dp(5)); automationBox.addView(automationStatus);
+        LinearLayout ruleButtons = new LinearLayout(this); automationBox.addView(ruleButtons);
+        automationEdit = action("设置规则", this::editRules); weighted(ruleButtons, automationEdit);
+        automationPause = action("暂停", this::toggleAutomation);
+        LinearLayout.LayoutParams pause = new LinearLayout.LayoutParams(0, -2, 1);
+        pause.setMarginStart(dp(8)); ruleButtons.addView(automationPause, pause);
+        style(automationEdit, surface2, ink); style(automationPause, surface2, ink);
+
         sceneBox = card(homeContent); sceneBox.addView(text("游戏场景包名", 16, ink, true));
         packageText = text("", 14, muted, false); packageText.setTextDirection(View.TEXT_DIRECTION_LTR);
         packageText.setPadding(0, dp(5), 0, dp(5)); sceneBox.addView(packageText);
@@ -143,6 +165,9 @@ public final class MainActivity extends Activity {
         version.setPadding(0, dp(6), 0, dp(10)); project.addView(version);
         LinearLayout repo = card(aboutContent); repo.setMinimumHeight(dp(92)); repo.addView(text("GitHub 仓库", 16, ink, true));
         // Intentionally blank until a repository is published.
+        diagnostic = action("复制最近一次操作结果", this::copyDiagnostic);
+        LinearLayout diagnostics = card(aboutContent);
+        diagnostics.addView(diagnostic, new LinearLayout.LayoutParams(-1, -2)); style(diagnostic, surface2, ink);
 
         LinearLayout nav = new LinearLayout(this); nav.setBackgroundColor(surface); nav.setPadding(dp(20), dp(4), dp(20), dp(5)); root.addView(nav);
         homeNav = action("主页", () -> navigate(false)); aboutNav = action("关于", () -> navigate(true));
@@ -159,6 +184,15 @@ public final class MainActivity extends Activity {
         segment.setVisibility(about ? View.GONE : View.VISIBLE);
         pick(homeNav, !about); pick(aboutNav, about); pick(direct, !isScene()); pick(scene, isScene());
         sceneBox.setVisibility(isScene() ? View.VISIBLE : View.GONE);
+        automationBox.setVisibility(isScene() ? View.GONE : View.VISIBLE);
+        int rules = rules();
+        boolean paused = paused();
+        automationStatus.setText(rules == 0 ? "未设置规则" : paused ? "已暂停" :
+                (rules & DirectPolicy.APPS) != 0 && !DirectConfig.usageAllowed(this) ? "按应用开启需要使用情况访问权限" : "规则已设置");
+        automationPause.setText(paused ? "恢复自动化" : "暂停自动化");
+        automationPause.setVisibility(rules == 0 ? View.GONE : View.VISIBLE);
+        automationPause.setEnabled(!backend.busy()); automationEdit.setEnabled(!backend.busy());
+        diagnostic.setEnabled(backend.lastOperation() != null);
         packageText.setText(backend.prefs.getString(BackendCoordinator.PACKAGE, Protocol.DEFAULT_PACKAGE));
         BackendState.Snapshot current = backend.state(mode);
         status.setText(current.state.title);
@@ -191,6 +225,78 @@ public final class MainActivity extends Activity {
             else try { startActivity(entry); } catch (RuntimeException e) { toast("请手动启动 Shizuku"); }
         } else if (current.action >= 0) backend.change(mode, current.action, null);
         else backend.refresh(mode);
+    }
+    private int rules() { return backend.prefs.getInt(Protocol.RULES, 0); }
+    private boolean paused() { return backend.prefs.getBoolean(Protocol.DIRECT_PAUSED, false); }
+    private String targets() { return backend.prefs.getString(Protocol.TARGETS, ""); }
+    private void toggleAutomation() { saveAutomation(rules(), targets(), !paused()); }
+    private void saveAutomation(int rules, String packages, boolean paused) {
+        backend.configureDirect(rules, packages, paused, reply -> {
+            if (isDestroyed()) return;
+            switch (reply.state) {
+                case DIRECT_OFFLINE, INCOMPATIBLE -> toast("规则已保存，LSPosed 直切尚未就绪");
+                case FAILED -> toast("规则已保存，切换结果未确认");
+                case BUSY -> { if (reply.detail != null) toast(reply.detail); }
+                default -> { }
+            }
+        });
+    }
+    private void editRules() {
+        String[] names = {"始终开启", "指定应用在前台时开启", "低延迟意外掉落时恢复", "蓝牙音频设备成为媒体输出时开启"};
+        int[] flags = {DirectPolicy.ALWAYS, DirectPolicy.APPS, DirectPolicy.REPAIR, DirectPolicy.CONNECT};
+        boolean[] checked = new boolean[flags.length];
+        for (int i = 0; i < flags.length; i++) checked[i] = (rules() & flags[i]) != 0;
+        Runnable apply = () -> {
+            int chosen = 0;
+            for (int i = 0; i < flags.length; i++) if (checked[i]) chosen |= flags[i];
+            if ((chosen & DirectPolicy.APPS) != 0) chooseApps(chosen);
+            else saveAutomation(chosen, "", rules() != 0 && paused());
+        };
+        new AlertDialog.Builder(this).setTitle("LSPosed 自动化")
+                .setMultiChoiceItems(names, checked, (d, i, value) -> checked[i] = value)
+                .setNegativeButton("取消", null).setPositiveButton("下一步", (d, w) -> apply.run()).show();
+    }
+    private void chooseApps(int rules) {
+        Map<String, String> apps = new LinkedHashMap<>();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        var launchable = new java.util.ArrayList<>(getPackageManager().queryIntentActivities(launcher, 0));
+        launchable.sort(new ResolveInfo.DisplayNameComparator(getPackageManager()));
+        for (ResolveInfo item : launchable) {
+            String pkg = item.activityInfo.packageName;
+            if (!pkg.equals(getPackageName())) apps.putIfAbsent(pkg, item.loadLabel(getPackageManager()).toString());
+        }
+        Set<String> selected = new LinkedHashSet<>(Arrays.asList(targets().split("\n")));
+        selected.remove("");
+        for (String pkg : selected) apps.putIfAbsent(pkg, pkg);
+        String[] packages = apps.keySet().toArray(new String[0]);
+        String[] labels = new String[packages.length];
+        boolean[] checked = new boolean[packages.length];
+        for (int i = 0; i < packages.length; i++) {
+            labels[i] = apps.get(packages[i]);
+            checked[i] = selected.contains(packages[i]);
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("选择前台应用")
+                .setMultiChoiceItems(labels, checked, (d, i, value) -> {
+                    if (value) selected.add(packages[i]); else selected.remove(packages[i]);
+                })
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (selected.isEmpty()) { toast("请至少选择一个应用"); return; }
+            saveAutomation(rules, String.join("\n", selected), rules() != 0 && paused());
+            dialog.dismiss();
+            if (!DirectConfig.usageAllowed(this)) new AlertDialog.Builder(this)
+                    .setMessage("请打开使用情况访问权限，以识别选中的前台应用。")
+                    .setNegativeButton("稍后", null).setPositiveButton("去设置", (a, b) -> {
+                        try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                        catch (android.content.ActivityNotFoundException e) { toast("请在系统设置中授权"); }
+                    }).show();
+        }));
+        dialog.show();
+    }
+    private void copyDiagnostic() {
+        String report = backend.lastOperation();
+        if (report == null) return;
+        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("TWS Latency", appVersion() + "\n" + report));
     }
     private void addTile(boolean compat) {
         StatusBarManager bar = getSystemService(StatusBarManager.class);
