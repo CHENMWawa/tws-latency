@@ -1,0 +1,10 @@
+TWS Latency is licensed under Apache License 2.0 (LICENSE.txt).
+
+Bundled dependencies:
+- Shizuku API, Provider, Shared and AIDL 13.1.5, MIT.
+  See Shizuku-API-MIT.txt and https://github.com/RikkaApps/Shizuku-API
+- AndroidX Annotation 1.3.0, Apache License 2.0 (LICENSE.txt).
+  Copyright The Android Open Source Project. https://developer.android.com/jetpack/androidx/releases/annotation
+
+Xposed API 82 is used at compile time only and is not shipped.
+No OEM firmware, tools or toolchain binaries are shipped in the APK.
