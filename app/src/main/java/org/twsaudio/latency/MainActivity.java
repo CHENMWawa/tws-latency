@@ -3,245 +3,274 @@ package org.twsaudio.latency;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.BroadcastOptions;
-import android.content.BroadcastReceiver;
-import android.content.Context;
+import android.app.StatusBarManager;
+import android.content.ComponentName;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
+import android.graphics.drawable.Icon;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
-import android.os.UserHandle;
-import android.provider.Settings;
-import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
+import android.widget.Toast;
 import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
-    private static final int DIRECT = 10, SCENE = 11, PERMISSION = 71;
-    private static final int BG = 0xfff3f7f5, INK = 0xff1a2724, MUTED = 0xff455751, TEAL = 0xff005e55;
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
-    private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean();
-    private static final String DIRECT_PENDING_BOOT = "direct_pending_boot";
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private SharedPreferences prefs;
-    private LinearLayout sceneBox;
-    private TextView state, info, packageText;
-    private RadioGroup choices;
-    private Button on, off, refresh, grant, edit;
-    private boolean busy, scene, supported;
-    private int generation;
+    private static final int PERMISSION = 71;
+    private BackendCoordinator backend;
+    private BackendCoordinator.Mode mode;
+    private boolean about;
+    private LinearLayout segment, sceneBox;
+    private View home, aboutPage;
+    private TextView header, status, detail, packageText;
+    private Button direct, scene, homeNav, aboutNav, primary, refresh, addDirect, addScene;
+    private ImageView indicator;
+    private ProgressBar progress;
+    private int bg, surface, surface2, ink, muted, accent, onAccent, selected, onSelected, good, goodBg, amber, amberBg;
+    private final Runnable observer = this::render;
     private final Shizuku.OnRequestPermissionResultListener permission = (id, result) -> {
-        if (id == PERMISSION && scene && !isDestroyed()) state.setText(result == PackageManager.PERMISSION_GRANTED
-                ? "Shizuku 已授权。现在可以点击开关。" : "未获授权。没有写入设置。");
+        if (id == PERMISSION) runOnUiThread(() -> backend.refresh(BackendCoordinator.Mode.SCENE));
     };
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        prefs = getSharedPreferences("preferences", MODE_PRIVATE);
-        scene = prefs.getBoolean("scene", false);
-        supported = Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))
-                && Protocol.approvedBuild(Build.MODEL, Build.DISPLAY, Build.VERSION.SDK_INT);
-        ScrollView scroll = new ScrollView(this); scroll.setBackgroundColor(BG); scroll.setFillViewport(true);
-        LinearLayout content = column(); scroll.addView(content);
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            content.setPadding(dp(20) + bars.left, dp(20) + bars.top, dp(20) + bars.right, dp(20) + bars.bottom);
-            return insets;
-        });
-        setContentView(scroll);
-        label(content, "ORIGINOS   /   A2DP", 12, TEAL, true);
-        label(content, "蓝牙低延迟开关", 30, INK, true);
-        label(content, "仅适配 iQOO 9 · OriginOS 5 指定版本 · iQOO TWS 2", 14, MUTED, false);
-        label(content, "选择实现方式", 17, INK, true);
-        LinearLayout backend = card(content);
-        choices = new RadioGroup(this); choices.setOrientation(LinearLayout.VERTICAL); backend.addView(choices);
-        addOption(DIRECT, "LSPosed · 蓝牙直切（实验）");
-        addOption(SCENE, "Shizuku · 游戏场景兼容");
-        choices.check(scene ? SCENE : DIRECT);
-        info = label(backend, "", 14, MUTED, false);
-        sceneBox = column(); backend.addView(sceneBox);
-        packageText = label(sceneBox, "", 14, INK, false);
-        label(sceneBox, "默认三角洲行动（国服）。没有特殊需求请保持默认。此字段不会启动游戏，默认值尚未实机验证。", 13, MUTED, false);
-        edit = button(sceneBox, "修改或恢复默认包名", false, v -> editPackage());
-        grant = button(sceneBox, "授权 Shizuku", false, v -> authorize());
-        LinearLayout control = card(content);
-        label(control, "当前状态", 17, INK, true);
-        state = label(control, "", 15, INK, false);
-        state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        LinearLayout row = new LinearLayout(this); control.addView(row);
-        on = action(row, "开启", true, v -> act(Protocol.ON));
-        off = action(row, "关闭", false, v -> act(Protocol.OFF));
-        refresh = button(control, "刷新状态", false, v -> act(Protocol.STATUS));
-        label(content, "点击即发起操作，不以音乐是否在播为条件。编码重配可能短暂断音，应用不会暂停或恢复音乐。切换后端前请先关闭旧请求。", 13, MUTED, false);
-        label(content, "0.1.0-rc1　·　Apache-2.0　·　无联网权限、无应用遥测", 12, MUTED, false);
-        choices.setOnCheckedChangeListener((group, id) -> {
-            scene = id == SCENE; prefs.edit().putBoolean("scene", scene).apply(); showMode();
-        });
+        backend = BackendCoordinator.get(this);
+        mode = backend.prefs.getBoolean("scene", false) ? BackendCoordinator.Mode.SCENE : BackendCoordinator.Mode.DIRECT;
+        about = saved != null && saved.getBoolean("about");
+        if (saved != null && saved.containsKey("mode")) mode = BackendCoordinator.Mode.valueOf(saved.getString("mode"));
+        palette();
+        buildUi();
+        applyIntent(getIntent());
+        render();
         Shizuku.addRequestPermissionResultListener(permission);
-        showMode();
     }
-    @Override protected void onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(permission); 
-        super.onDestroy();
+    @Override protected void onResume() {
+        super.onResume();
+        backend.observe(observer, () -> about ? null : mode);
+        if (!about) backend.refresh(mode);
+        render();
     }
-    private void showMode() {
-        sceneBox.setVisibility(scene ? View.VISIBLE : View.GONE);
-        info.setText(scene ? "会写入共享游戏场景，可能触发蓝牙扫描或其他游戏优化，也可能被系统覆盖。只读刷新，不会抢写。"
-                : "仅在系统蓝牙进程执行，不写游戏状态。请在 LSPosed 启用模块，仅勾选「蓝牙」并重启。失败不会自动切换到游戏场景。");
-        packageText.setText(prefs.getString("package", Protocol.DEFAULT_PACKAGE));
-        state.setText(supported ? "尚未读取。点击「刷新状态」检查。"
-                : "固件未适配。需要主用户与 V2171A / " + Protocol.BUILD + "；本机不会执行写入。");
-        setBusy(false);
+    @Override protected void onPause() { backend.remove(observer); super.onPause(); }
+    @Override protected void onDestroy() { Shizuku.removeRequestPermissionResultListener(permission); super.onDestroy(); }
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("about", about); out.putString("mode", mode.name()); super.onSaveInstanceState(out);
     }
-    private void setBusy(boolean working) {
-        busy = working;
-        for (int i = 0; i < choices.getChildCount(); i++) choices.getChildAt(i).setEnabled(!working);
-        on.setEnabled(!working && supported); off.setEnabled(!working && supported); refresh.setEnabled(!working && supported);
-        grant.setEnabled(!working && supported); edit.setEnabled(!working);
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i); setIntent(i); applyIntent(i); render();
+    }
+    private void applyIntent(Intent i) {
+        String open = i.getStringExtra(LatencyTile.OPEN_MODE);
+        if (BackendCoordinator.Mode.SCENE.name().equals(open)) { mode = BackendCoordinator.Mode.SCENE; about = false; }
+        i.removeExtra(LatencyTile.OPEN_MODE);
+    }
+    private void choose(BackendCoordinator.Mode next) {
+        mode = next;
+        backend.prefs.edit().putBoolean("scene", isScene()).apply();
+        backend.refresh(mode); render();
+    }
+    private void navigate(boolean showAbout) {
+        if (about == showAbout) return;
+        about = showAbout;
+        if (!about) backend.refresh(mode);
+        render();
+    }
+    private boolean isScene() { return mode == BackendCoordinator.Mode.SCENE; }
+
+    private void buildUi() {
+        LinearLayout root = column(); root.setBackgroundColor(bg);
+        root.setOnApplyWindowInsetsListener((v, i) -> {
+            Insets bars = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom); return i;
+        });
+        header = text("蓝牙低延迟", 26, ink, true); header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(22), dp(9), dp(22), dp(7)); header.setMinHeight(dp(61)); root.addView(header);
+        segment = new LinearLayout(this); segment.setBackground(shape(surface2, 32)); segment.setPadding(dp(3), dp(3), dp(3), dp(3));
+        LinearLayout.LayoutParams seg = new LinearLayout.LayoutParams(-1, -2); seg.setMargins(dp(20), 0, dp(20), dp(10)); root.addView(segment, seg);
+        direct = action("LSPosed", () -> choose(BackendCoordinator.Mode.DIRECT));
+        scene = action("Shizuku · 免 Root", () -> choose(BackendCoordinator.Mode.SCENE));
+        weighted(segment, direct); weighted(segment, scene);
+        FrameLayout pages = new FrameLayout(this); root.addView(pages, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout homeContent = column(); home = page(pages, homeContent);
+        LinearLayout hero = card(homeContent);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); hero.addView(top);
+        FrameLayout glyph = new FrameLayout(this); top.addView(glyph, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        indicator = new ImageView(this); indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        indicator.setPadding(dp(13), dp(13), dp(13), dp(13)); glyph.addView(indicator, new FrameLayout.LayoutParams(-1, -1));
+        progress = new ProgressBar(this); progress.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        glyph.addView(progress, new FrameLayout.LayoutParams(dp(27), dp(27), Gravity.CENTER));
+        LinearLayout words = column(); words.setPadding(dp(14), 0, 0, 0);
+        top.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        words.addView(text("当前状态", 12, muted, true));
+        status = text("", 25, ink, true); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); words.addView(status);
+        detail = text("", 14, muted, false); detail.setPadding(0, dp(11), 0, dp(9)); hero.addView(detail);
+        LinearLayout buttons = new LinearLayout(this); hero.addView(buttons);
+        primary = action("检查状态", this::primaryAction); weighted(buttons, primary);
+        refresh = action("刷新", () -> backend.refresh(mode));
+        LinearLayout.LayoutParams ref = new LinearLayout.LayoutParams(-2, -2); ref.setMarginStart(dp(8)); buttons.addView(refresh, ref);
+        style(refresh, surface2, ink);
+
+        sceneBox = card(homeContent); sceneBox.addView(text("游戏场景包名", 16, ink, true));
+        packageText = text("", 14, muted, false); packageText.setTextDirection(View.TEXT_DIRECTION_LTR);
+        packageText.setPadding(0, dp(5), 0, dp(5)); sceneBox.addView(packageText);
+        Button edit = action("修改包名", this::editPackage); sceneBox.addView(edit, new LinearLayout.LayoutParams(-1, -2)); style(edit, surface2, ink);
+        LinearLayout tiles = card(homeContent); tiles.addView(text("控制中心", 17, ink, true));
+        TextView tileHelp = text("也可在控制中心的编辑页手动添加。", 13, muted, false);
+        tileHelp.setPadding(0, dp(5), 0, dp(8)); tiles.addView(tileHelp);
+        addDirect = action("添加 LSPosed", () -> addTile(false)); addScene = action("添加免 Root", () -> addTile(true));
+        LinearLayout tileButtons = new LinearLayout(this); tiles.addView(tileButtons); weighted(tileButtons, addDirect);
+        LinearLayout.LayoutParams adj = new LinearLayout.LayoutParams(0, -2, 1); adj.setMarginStart(dp(8)); tileButtons.addView(addScene, adj);
+        style(addDirect, surface2, ink); style(addScene, surface2, ink);
+
+        LinearLayout aboutContent = column(); aboutPage = page(pages, aboutContent);
+        LinearLayout project = card(aboutContent); project.addView(text("TWS Latency", 24, ink, true));
+        TextView version = text(appVersion() + "  ·  Apache-2.0", 14, muted, false);
+        version.setPadding(0, dp(6), 0, dp(10)); project.addView(version);
+        LinearLayout repo = card(aboutContent); repo.setMinimumHeight(dp(92)); repo.addView(text("GitHub 仓库", 16, ink, true));
+        // Intentionally blank until a repository is published.
+
+        LinearLayout nav = new LinearLayout(this); nav.setBackgroundColor(surface); nav.setPadding(dp(20), dp(4), dp(20), dp(5)); root.addView(nav);
+        homeNav = action("主页", () -> navigate(false)); aboutNav = action("关于", () -> navigate(true));
+        homeNav.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_home, 0, 0);
+        aboutNav.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_info, 0, 0);
+        homeNav.setCompoundDrawablePadding(dp(2)); aboutNav.setCompoundDrawablePadding(dp(2));
+        homeNav.setMinHeight(dp(58)); aboutNav.setMinHeight(dp(58));
+        weighted(nav, homeNav); weighted(nav, aboutNav);
+        setContentView(root);
+    }
+    private void render() {
+        header.setText(about ? "关于" : "蓝牙低延迟");
+        home.setVisibility(about ? View.GONE : View.VISIBLE); aboutPage.setVisibility(about ? View.VISIBLE : View.GONE);
+        segment.setVisibility(about ? View.GONE : View.VISIBLE);
+        pick(homeNav, !about); pick(aboutNav, about); pick(direct, !isScene()); pick(scene, isScene());
+        sceneBox.setVisibility(isScene() ? View.VISIBLE : View.GONE);
+        packageText.setText(backend.prefs.getString(BackendCoordinator.PACKAGE, Protocol.DEFAULT_PACKAGE));
+        BackendState.Snapshot current = backend.state(mode);
+        status.setText(current.state.title);
+        detail.setText(current.detail == null || current.detail.isEmpty()
+                ? (isScene() ? "Shizuku · 游戏场景" : "LSPosed · 蓝牙直切") : current.detail);
+        boolean attention = current.state != BackendState.OFF && current.state != BackendState.UNKNOWN && !current.working() && !current.active();
+        indicator.setImageResource(isScene() ? R.drawable.ic_tile_scene : R.drawable.ic_tile_direct);
+        indicator.setBackground(shape(current.active() ? goodBg : attention ? amberBg : surface2, 19));
+        indicator.setImageTintList(ColorStateList.valueOf(current.active() ? good : attention ? amber : muted));
+        indicator.setImageAlpha(current.working() ? 0 : 255);
+        progress.setVisibility(current.working() ? View.VISIBLE : View.GONE);
+        primary.setText(current.state == BackendState.AUTH ? "授权 Shizuku"
+                : current.state == BackendState.SCENE_OFFLINE ? "打开 Shizuku"
+                : current.action == Protocol.ON ? "开启" : current.action == Protocol.OFF ? "关闭" : "检查状态");
+        style(primary, accent, onAccent);
+        primary.setEnabled(!backend.busy()); refresh.setEnabled(!backend.busy());
+        refresh.setVisibility(current.action >= 0 || current.state == BackendState.AUTH || current.state == BackendState.SCENE_OFFLINE
+                ? View.VISIBLE : View.GONE);
+    }
+    private void primaryAction() {
+        BackendState.Snapshot current = backend.state(mode);
+        if (current.state == BackendState.AUTH) {
+            try {
+                if (Shizuku.shouldShowRequestPermissionRationale()) toast("请在 Shizuku 管理器中授权");
+                else Shizuku.requestPermission(PERMISSION);
+            } catch (RuntimeException e) { toast("授权未完成"); backend.refresh(mode); }
+        } else if (current.state == BackendState.SCENE_OFFLINE) {
+            Intent entry = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+            if (entry == null) toast("请安装并启动 Shizuku");
+            else try { startActivity(entry); } catch (RuntimeException e) { toast("请手动启动 Shizuku"); }
+        } else if (current.action >= 0) backend.change(mode, current.action, null);
+        else backend.refresh(mode);
+    }
+    private void addTile(boolean compat) {
+        StatusBarManager bar = getSystemService(StatusBarManager.class);
+        if (bar == null) { toast("请在控制中心编辑页添加"); return; }
+        addDirect.setEnabled(false); addScene.setEnabled(false);
+        try {
+            bar.requestAddTileService(new ComponentName(this, compat ? SceneTileService.class : DirectTileService.class),
+                    getString(compat ? R.string.tile_scene : R.string.tile_direct),
+                    Icon.createWithResource(this, compat ? R.drawable.ic_tile_scene : R.drawable.ic_tile_direct), getMainExecutor(), result -> {
+                        if (isDestroyed()) return;
+                        addDirect.setEnabled(true); addScene.setEnabled(true);
+                        if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) toast("已添加");
+                        else if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) toast("已在控制中心");
+                        else if (result != StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED) toast("请在控制中心编辑页添加");
+                    });
+            addDirect.postDelayed(() -> { addDirect.setEnabled(true); addScene.setEnabled(true); }, 12000);
+        } catch (RuntimeException e) {
+            addDirect.setEnabled(true); addScene.setEnabled(true); toast("请在控制中心编辑页添加");
+        }
     }
     private void editPackage() {
         EditText field = new EditText(this); field.setSingleLine();
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(200)});
-        field.setText(prefs.getString("package", Protocol.DEFAULT_PACKAGE));
+        field.setText(backend.prefs.getString(BackendCoordinator.PACKAGE, Protocol.DEFAULT_PACKAGE));
         LinearLayout body = column(); body.setPadding(dp(22), dp(6), dp(22), 0);
-        label(body, "没有特殊需求请保持默认。改动仅用于下次开启，不会改写当前已开启的场景。", 14, MUTED, false);
-        body.addView(field);
+        body.addView(text("仅用于下次开启。默认：三角洲行动（国服）。", 13, muted, false)); body.addView(field);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("游戏场景包名").setView(body)
                 .setNegativeButton("取消", null).setNeutralButton("恢复默认", (d, w) -> savePackage(Protocol.DEFAULT_PACKAGE))
                 .setPositiveButton("保存", null).create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String value = field.getText().toString().trim();
-            if (!Protocol.validPackage(value)) field.setError("请输入合法的 Android 包名，例如 com.example.app");
+            if (!Protocol.validPackage(value)) field.setError("请输入有效包名");
             else { savePackage(value); dialog.dismiss(); }
         }));
         dialog.show();
     }
-    private void savePackage(String value) { prefs.edit().putString("package", value).apply(); packageText.setText(value); }
-    private boolean checkShizuku() {
-        try {
-            if (!Shizuku.pingBinder()) { state.setText("Shizuku 未连接。请在 Shizuku 管理器中启动服务。"); return false; }
-            if (Shizuku.getVersion() < 13) { state.setText("需要 Shizuku v13 或更新版本。"); return false; }
-            return true;
-        } catch (RuntimeException ex) { state.setText("无法连接 Shizuku，请检查管理器。"); return false; }
+    private void savePackage(String value) { backend.prefs.edit().putString(BackendCoordinator.PACKAGE, value).apply(); render(); }
+    private String appVersion() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (android.content.pm.PackageManager.NameNotFoundException e) { return ""; }
     }
-    private void authorize() {
-        if (!checkShizuku()) return;
-        try {
-            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) state.setText("Shizuku 已授权。");
-            else if (Shizuku.shouldShowRequestPermissionRationale()) state.setText("请在 Shizuku 管理器的授权列表中为本应用授权。");
-            else Shizuku.requestPermission(PERMISSION);
-        } catch (RuntimeException e) { state.setText("授权未完成，请检查 Shizuku。"); }
+    private void palette() {
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        bg = night ? 0xff111319 : 0xfff7f8fe; surface = night ? 0xff1d222c : 0xffffffff; surface2 = night ? 0xff2a3141 : 0xffecf0fa;
+        ink = night ? 0xffe4e8f3 : 0xff171c28; muted = night ? 0xffb8c1d5 : 0xff4e596e;
+        accent = night ? 0xffadc6ff : 0xff2f5fc7; onAccent = night ? 0xff082950 : 0xffffffff;
+        selected = night ? 0xff223e6e : 0xffd9e6ff; onSelected = night ? 0xffd8e6ff : 0xff1b4086;
+        good = night ? 0xff8ce0b6 : 0xff096846; goodBg = night ? 0xff173d31 : 0xffd8f3e4;
+        amber = night ? 0xffffc789 : 0xff814500; amberBg = night ? 0xff462d18 : 0xffffecd7;
     }
-    private void act(int verb) {
-        if (!supported || busy) return;
-        if (IN_FLIGHT.get()) { state.setText("上一条操作仍在处理，请稍后刷新。"); return; }
-        if (scene && verb == Protocol.ON && directPending()) {
-            state.setText("直切状态未确认关闭。请先在 LSPosed 模式按「关闭」并刷新；如模块已停用，请手动重启手机后再试。"); return;
-        }
-        if (!scene && verb == Protocol.ON && SceneClient.hasJournal(this)) {
-            state.setText("还有游戏场景回滚记录。请在 Shizuku 模式按「关闭」后再直切。"); return;
-        }
-        if (scene) {
-            if (!checkShizuku()) return;
-            try { if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { authorize(); return; } }
-            catch (RuntimeException e) { state.setText("Shizuku 已断开。没有提交操作。"); return; }
-        }
-        if (!scene && verb == Protocol.ON && !prefs.edit().putInt(DIRECT_PENDING_BOOT, bootCount()).commit()) {
-            state.setText("未能记录直切请求；未发送。"); return;
-        }
-        if (!IN_FLIGHT.compareAndSet(false, true)) return;
-        int ticket = ++generation; setBusy(true); state.setText("正在与所选后端通讯…");
-        if (!scene) {
-            Intent i = new Intent(Protocol.ACTION).setPackage(Protocol.BLUETOOTH)
-                    .putExtra(Protocol.TOKEN, verb).putExtra("elapsed", SystemClock.elapsedRealtime());
-            BroadcastOptions options = BroadcastOptions.makeBasic(); options.setShareIdentityEnabled(true);
-            try {
-                sendOrderedBroadcast(i, null, options.toBundle(), new BroadcastReceiver() {
-                    @Override public void onReceive(Context c, Intent intent) {
-                        Bundle reply = getResultExtras(false);
-                        if (ticket == generation && busy && getResultCode() == Protocol.REPLY
-                                && reply != null && reply.getBoolean(Protocol.DIRECT_IDLE)) {
-                            prefs.edit().remove(DIRECT_PENDING_BOOT).commit();
-                        }
-                        finishAction(ticket, getResultCode() == Protocol.REPLY && getResultData() != null
-                                ? getResultData() : "蓝牙模块未应答。检查 LSPosed 作用域并重启；未回退到游戏场景。");
-                    }
-                }, main, 0, null, null);
-                main.postDelayed(() -> finishAction(ticket, "未收到结果，状态未知。请刷新；没有自动回退。"), 6500);
-            } catch (RuntimeException e) { finishAction(ticket, "无法向蓝牙模块发送请求；未回退。"); }
-        } else {
-            Context app = getApplicationContext(); String pkg = prefs.getString("package", Protocol.DEFAULT_PACKAGE);
-            WORK.execute(() -> {
-                String result;
-                try { result = SceneClient.run(app, verb, pkg); }
-                catch (IllegalStateException | IllegalArgumentException e) { result = e.getMessage(); }
-                catch (Exception e) { result = "Shizuku 请求未能确认。请检查服务、刷新状态；必要时再按「关闭」。"; }
-                final String message = result; main.post(() -> finishAction(ticket, message));
-            });
-        }
+    private void pick(Button b, boolean checked) {
+        b.setSelected(checked); style(b, checked ? selected : (b == homeNav || b == aboutNav ? surface : surface2), checked ? onSelected : muted);
+        b.setCompoundDrawableTintList(ColorStateList.valueOf(checked ? onSelected : muted));
     }
-    private int bootCount() {
-        return Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
-    }
-    private boolean directPending() {
-        if (!prefs.contains(DIRECT_PENDING_BOOT)) return false;
-        int seen = prefs.getInt(DIRECT_PENDING_BOOT, -1), now = bootCount();
-        return seen < 0 || now < 0 || seen == now;
-    }
-    private void finishAction(int ticket, String result) {
-        if (ticket != generation || !busy) return;
-        busy = false;
-        IN_FLIGHT.set(false);
-        if (isDestroyed()) return;
-        state.setText(result == null ? "状态未知，请刷新。" : result); setBusy(false);
-    }
-    private void addOption(int id, String text) {
-        RadioButton option = new RadioButton(this); option.setId(id); option.setText(text); option.setTextColor(INK);
-        option.setMinHeight(dp(48)); choices.addView(option);
-    }
-    private Button action(LinearLayout row, String text, boolean primary, View.OnClickListener listener) {
-        Button b = newButton(text, primary, listener); row.addView(b, new LinearLayout.LayoutParams(0, dp(52), 1f)); return b;
-    }
-    private Button button(LinearLayout col, String text, boolean primary, View.OnClickListener listener) {
-        Button b = newButton(text, primary, listener); col.addView(b, new LinearLayout.LayoutParams(-1, -2)); return b;
-    }
-    private Button newButton(String text, boolean primary, View.OnClickListener listener) {
-        Button b = new Button(this); b.setText(text); b.setAllCaps(false); b.setMinHeight(dp(48));
-        if (primary) { b.setBackgroundTintList(ColorStateList.valueOf(TEAL)); b.setTextColor(0xffffffff); }
-        b.setOnClickListener(listener); return b;
+    private ScrollView page(FrameLayout parent, LinearLayout col) {
+        col.setPadding(dp(20), dp(4), dp(20), dp(14));
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(col); parent.addView(scroll, new FrameLayout.LayoutParams(-1, -1)); return scroll;
     }
     private LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
-    private LinearLayout card(LinearLayout root) {
-        LinearLayout l = column(); l.setPadding(dp(14), dp(9), dp(14), dp(9));
-        GradientDrawable bg = new GradientDrawable(); bg.setCornerRadius(dp(17)); bg.setColor(0xffffffff);
-        bg.setStroke(dp(1), 0xffd8e4df); l.setBackground(bg);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(8); p.bottomMargin = dp(8);
-        root.addView(l, p); return l;
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout c = column(); c.setBackground(shape(surface, 24)); c.setPadding(dp(16), dp(15), dp(16), dp(15));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.bottomMargin = dp(12); parent.addView(c, p); return c;
     }
-    private TextView label(LinearLayout l, String value, int size, int color, boolean strong) {
-        TextView t = new TextView(this); t.setText(value); t.setTextSize(size); t.setTextColor(color);
-        t.setPadding(0, dp(5), 0, dp(5)); if (strong) t.setTypeface(null, Typeface.BOLD); l.addView(t); return t;
+    private TextView text(String text, int size, int color, boolean bold) {
+        TextView v = new TextView(this); v.setText(text); v.setTextSize(size); v.setTextColor(color);
+        v.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL)); return v;
     }
-    private int dp(int pixels) { return Math.round(getResources().getDisplayMetrics().density * pixels); }
+    private Button action(String text, Runnable action) {
+        Button b = new Button(this); b.setText(text); b.setTextSize(14); b.setAllCaps(false); b.setMinimumWidth(0); b.setMinWidth(0);
+        b.setMinHeight(dp(48)); b.setMinimumHeight(dp(48)); b.setStateListAnimator(null); b.setOnClickListener(v -> action.run()); return b;
+    }
+    private void style(Button b, int color, int letter) {
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x334a79c9), shape(color, 26), null));
+        b.setTextColor(new ColorStateList(new int[][] {new int[] {-android.R.attr.state_enabled}, new int[0]}, new int[] {muted, letter}));
+        b.setPadding(dp(10), dp(4), dp(10), dp(4));
+    }
+    private static void weighted(LinearLayout row, View child) { row.addView(child, new LinearLayout.LayoutParams(0, -2, 1)); }
+    private GradientDrawable shape(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
+    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+    private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
 }

@@ -1,11 +1,13 @@
 <resources>
     <string name="app_name">蓝牙低延迟开关</string>
+    <string name="tile_direct">低延迟 · LSPosed</string>
+    <string name="tile_scene">低延迟 · 免 Root</string>
     <string-array name="xposed_scope"><item>com.android.bluetooth</item></string-array>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#005E55</item>
+        <item name="android:colorAccent">#2F5FC7</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">#F3F7F5</item>
+        <item name="android:windowBackground">#F7F8FE</item>
     </style>
 </resources>

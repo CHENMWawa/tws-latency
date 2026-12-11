@@ -6,8 +6,7 @@ import java.util.Objects;
 /** Journaled compare-before-write. No background writes; Settings has no atomic CAS. */
 final class SceneController {
     static final int READ_MODE = 1, READ_PACKAGE = 2, READ_SECURE = 3,
-            READ_BITPOOL = 4, PUT_MODE = 5, PUT_PACKAGE = 6, DELETE_PACKAGE = 7,
-            READ_ROUTE = 8;
+            READ_BITPOOL = 4, PUT_MODE = 5, PUT_PACKAGE = 6, DELETE_PACKAGE = 7, DELETE_MODE = 8;
 
     interface SettingsPort { String run(int request, String value) throws Exception; }
     interface Journal {
@@ -16,97 +15,105 @@ final class SceneController {
         void clear() throws Exception;
     }
     static final class Entry {
-        final String requested, beforePackage;
-        Entry(String requested, String beforePackage) {
+        final String requested, beforePackage, beforeMode;
+        Entry(String requested, String beforePackage, String beforeMode) {
             this.requested = requested;
             this.beforePackage = beforePackage;
+            this.beforeMode = beforeMode;
         }
     }
     private static final class State {
         final String mode, pkg, secure;
         State(String mode, String pkg, String secure) { this.mode = mode; this.pkg = pkg; this.secure = secure; }
-        boolean idle() { return "0".equals(mode) && blank(pkg) && (secure == null || "0".equals(secure)); }
-        static boolean blank(String value) { return value == null || value.isEmpty(); }
+        boolean idle() { return Protocol.inactiveMode(mode) && Protocol.blank(pkg) && Protocol.inactiveMode(secure); }
     }
     private final SettingsPort settings;
     private final Journal journal;
     SceneController(SettingsPort settings, Journal journal) { this.settings = settings; this.journal = journal; }
 
-    String perform(int verb, String pkg) throws Exception {
+    BackendState.Snapshot perform(int verb, String pkg) throws Exception {
         Entry entry = journal.get();
         State seen = snapshot();
         if (verb == Protocol.STATUS) {
-            String state;
-            if (entry == null) state = seen.idle() ? "没有本应用的场景请求" : "系统有其他场景状态，本应用未接管";
-            else if (owns(seen, entry, "1")) state = "场景请求仍在（不代表耳机已生效）";
-            else state = "场景状态已变化；按「关闭」核对并清理本地记录";
-            String route = settings.run(READ_ROUTE, null);
-            return state + "\n当前 TWS 2 A2DP 编码：" + route + "（不等于实测延迟）";
+            if (entry != null && !owns(seen, entry, "1"))
+                return new BackendState.Snapshot(BackendState.CLEANUP, "关闭以核对回滚记录", Protocol.OFF);
+            if (entry != null) return new BackendState.Snapshot(BackendState.SCENE,
+                    "耳机低延迟未确认", Protocol.OFF);
+            return readiness(seen);
         }
         if (verb == Protocol.ON) {
-            if (!Protocol.validPackage(pkg)) throw new IllegalArgumentException("请输入合法的 Android 包名。");
+            if (!Protocol.validPackage(pkg)) throw new IllegalArgumentException("包名无效");
             if (entry != null) {
-                if (owns(seen, entry, "1")) return "已有场景请求；改包名前请先关闭。不验证耳机实际延迟。";
-                throw new IllegalStateException("有待清理的场景记录，请先按「关闭」。");
+                if (owns(seen, entry, "1")) return new BackendState.Snapshot(BackendState.SCENE, "耳机低延迟未确认", Protocol.OFF);
+                throw new IllegalStateException("请先恢复场景");
             }
-            if (!seen.idle()) throw new IllegalStateException("检测到其他场景或状态不明确，未写入。先退出游戏再试。");
-            if (!"false".equals(settings.run(READ_BITPOOL, null))) {
-                throw new IllegalStateException("厂商低延迟标志已开启或状态不明。请先关闭其他路径或恢复蓝牙。");
-            }
-            if ("未识别到媒体路由".equals(settings.run(READ_ROUTE, null))) {
-                throw new IllegalStateException("请先将 iQOO TWS 2 连接为媒体输出；不需要播放音乐。");
-            }
-            entry = new Entry(pkg, seen.pkg);
+            BackendState.Snapshot ready = readiness(seen);
+            if (ready.action != Protocol.ON) return ready;
+            entry = new Entry(pkg, seen.pkg, seen.mode);
             journal.save(entry);
             State beforeWrite = snapshot();
-            if (!beforeWrite.idle() || !Objects.equals(beforeWrite.pkg, entry.beforePackage)) {
+            if (!beforeWrite.idle() || !Objects.equals(beforeWrite.pkg, entry.beforePackage)
+                    || !Objects.equals(beforeWrite.mode, entry.beforeMode)) {
                 journal.clear();
-                throw new IllegalStateException("写入前系统场景发生变化，未写入。");
+                throw new IllegalStateException("系统场景已变化");
+            }
+            if (Protocol.flagEnabled(settings.run(READ_BITPOOL, null))) {
+                journal.clear();
+                return new BackendState.Snapshot(BackendState.EXTERNAL, "厂商低延迟标志已开启");
             }
             try {
                 settings.run(PUT_PACKAGE, pkg);
-                if (!owns(snapshot(), entry, "0")) throw new IllegalStateException("包名被系统覆盖。");
+                if (!owns(snapshot(), entry, entry.beforeMode)) throw new IllegalStateException("包名被系统覆盖。");
                 settings.run(PUT_MODE, "1");
                 if (!owns(snapshot(), entry, "1")) throw new IllegalStateException("场景没有保持开启。");
             } catch (Exception failure) {
                 // Undo only if values still match the exact transition we can recognize.
                 try { restore(snapshot(), entry); } catch (Exception ignored) { /* journal retained */ }
-                throw new IllegalStateException("开启未能确认；已尝试回滚。请刷新状态，必要时再按「关闭」。", failure);
+                throw new IllegalStateException("开启失败，已尝试回滚", failure);
             }
-            return "场景请求已写入，尚未确认耳机实际低延迟。";
+            return new BackendState.Snapshot(BackendState.SCENE, "耳机低延迟未确认", Protocol.OFF);
         }
         if (verb != Protocol.OFF) throw new IllegalArgumentException("不支持的操作。");
-        if (entry == null) return "没有本应用的场景请求；未改动系统。";
-        return restore(seen, entry);
+        if (entry == null) return perform(Protocol.STATUS, pkg);
+        boolean restored = restore(seen, entry);
+        return new BackendState.Snapshot(BackendState.OFF, restored ? "游戏场景已恢复" : "系统已退出该场景", Protocol.ON);
     }
 
-    private String restore(State seen, Entry entry) throws Exception {
-        if (seen.idle()) {
-            journal.clear();
-            return "场景已由系统清理；未改动系统。请检查耳机编码是否已恢复。";
-        }
+    private boolean restore(State seen, Entry entry) throws Exception {
+        if (seen.idle()) return finishRestore(seen, entry);
         if (owns(seen, entry, "1")) {
-            if (!owns(snapshot(), entry, "1")) throw new IllegalStateException("场景已被接管，未写入；请刷新。 ");
-            settings.run(PUT_MODE, "0");
+            if (!owns(snapshot(), entry, "1")) throw new IllegalStateException("系统场景已被接管");
+            if (entry.beforeMode == null) settings.run(DELETE_MODE, null);
+            else settings.run(PUT_MODE, entry.beforeMode);
             seen = snapshot();
         }
-        if (seen.idle()) { journal.clear(); return "场景已关闭；编码恢复可能延后。"; }
-        if (!owns(seen, entry, "0")) throw new IllegalStateException("系统场景已变更，未覆盖。退出游戏后再按「关闭」。");
-        if (!owns(snapshot(), entry, "0")) throw new IllegalStateException("场景已被接管，未写入；请刷新。");
+        if (seen.idle()) return finishRestore(seen, entry);
+        if (!owns(seen, entry, entry.beforeMode)) throw new IllegalStateException("请退出游戏后恢复");
+        if (!owns(snapshot(), entry, entry.beforeMode)) throw new IllegalStateException("系统场景已被接管");
         if (entry.beforePackage == null) settings.run(DELETE_PACKAGE, null);
         else settings.run(PUT_PACKAGE, entry.beforePackage);
         State after = snapshot();
-        if (!after.idle() || !Objects.equals(entry.beforePackage, after.pkg)) {
-            throw new IllegalStateException("关闭尚未确认。请刷新后重试。");
-        }
+        if (!after.idle() || !sameBaseline(after, entry)) throw new IllegalStateException("未确认场景恢复");
+        return finishRestore(after, entry);
+    }
+    private boolean finishRestore(State seen, Entry entry) throws Exception {
         journal.clear();
-        return "场景已关闭并还原原值。耳机恢复编码可能延后，应用不会控制播放器。";
+        return sameBaseline(seen, entry);
+    }
+    private static boolean sameBaseline(State seen, Entry entry) {
+        return Objects.equals(seen.pkg, entry.beforePackage) && Objects.equals(seen.mode, entry.beforeMode);
     }
 
+    private BackendState.Snapshot readiness(State seen) throws Exception {
+        if (!seen.idle()) return new BackendState.Snapshot(BackendState.BLOCKED, "系统场景非空，请退出游戏后重试");
+        if (Protocol.flagEnabled(settings.run(READ_BITPOOL, null)))
+            return new BackendState.Snapshot(BackendState.EXTERNAL, "厂商低延迟标志已开启");
+        return new BackendState.Snapshot(BackendState.OFF, "游戏场景", Protocol.ON);
+    }
     private State snapshot() throws Exception {
         return new State(settings.run(READ_MODE, null), settings.run(READ_PACKAGE, null), settings.run(READ_SECURE, null));
     }
     private static boolean owns(State state, Entry entry, String expectedMode) {
-        return expectedMode.equals(state.mode) && entry.requested.equals(state.pkg) && (state.secure == null || "0".equals(state.secure));
+        return Objects.equals(expectedMode, state.mode) && entry.requested.equals(state.pkg) && Protocol.inactiveMode(state.secure);
     }
 }

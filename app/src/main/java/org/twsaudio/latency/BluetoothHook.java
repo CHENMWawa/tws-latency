@@ -10,6 +10,8 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.Process;
+import android.os.UserHandle;
 import android.provider.Settings;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -32,15 +34,8 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
 
     @Override public void handleLoadPackage(LoadPackageParam p) {
         if (!Protocol.BLUETOOTH.equals(p.packageName) || !Protocol.BLUETOOTH.equals(p.processName)
-                || !Protocol.approvedBuild(Build.MODEL, Build.DISPLAY, Build.VERSION.SDK_INT)) return;
+                || Build.VERSION.SDK_INT < Protocol.DIRECT_MIN_API) return;
         try {
-            Class<?> manager = XposedHelpers.findClass(MANAGER, p.classLoader);
-            Class<?> a2dp = XposedHelpers.findClass(A2DP, p.classLoader);
-            Class<?> sbc = XposedHelpers.findClass(SBC, p.classLoader);
-            manager.getDeclaredField("mSbcLL");
-            sbc.getDeclaredMethod("getIntoCodecChange", BluetoothDevice.class);
-            sbc.getDeclaredMethod("getOutCodecChange", BluetoothDevice.class);
-            sbc.getDeclaredMethod("isInSbcGamingMode");
             XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     Context context = (Context) param.args[0];
@@ -50,9 +45,10 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
                             @Override public void onReceive(Context c, Intent i) {
                                 // Android 14+ records the actual sending package when identity is shared.
                                 // No fallback to an extra, a guessable token, or an unauthenticated broadcast.
+                                int uid = getSentFromUid();
                                 if (!Protocol.ACTION.equals(i.getAction()) || !isOrderedBroadcast()
-                                        || !Protocol.APP.equals(getSentFromPackage()) || getSentFromUid() < 10000
-                                        || getSentFromUid() >= 100000) return;
+                                        || !Protocol.APP.equals(getSentFromPackage()) || uid < Process.FIRST_APPLICATION_UID
+                                        || !UserHandle.getUserHandleForUid(uid).equals(UserHandle.getUserHandleForUid(0))) return;
                                 int verb; long time;
                                 try {
                                     verb = i.getIntExtra(Protocol.TOKEN, -1);
@@ -61,14 +57,20 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
                                 if (verb < Protocol.STATUS || verb > Protocol.OFF) return;
                                 PendingResult result = goAsync();
                                 worker.execute(() -> {
+                                    Bundle state = new Bundle();
+                                    state.putBoolean(Protocol.DIRECT_ATTEMPTED, false);
                                     try {
                                         long age = SystemClock.elapsedRealtime() - time;
-                                        Bundle state = new Bundle();
-                                        String text = time < 0 || age < 0 || age > 5000
-                                                ? "请求已过期，未执行。请重试。" : call(c, manager, sbc, a2dp, verb, state);
-                                        result.setResult(Protocol.REPLY, text, state);
+                                        BackendState.Snapshot reply = time < 0 || age < 0 || age > 5000
+                                                ? new BackendState.Snapshot(BackendState.FAILED, "请求已过期")
+                                                : call(c, p.classLoader, verb, state, time);
+                                        state.putString(Protocol.RESULT_STATE, reply.state.name());
+                                        state.putInt(Protocol.RESULT_ACTION, reply.action);
+                                        result.setResult(Protocol.REPLY, reply.detail, state);
                                     } catch (Throwable t) {
-                                        result.setResult(Protocol.REPLY, "蓝牙内部接口调用未能确认。刷新状态；如蓝牙异常，请停用模块并重启。", null);
+                                        state.putString(Protocol.RESULT_STATE, BackendState.FAILED.name());
+                                        state.putBoolean(Protocol.DIRECT_IDLE, false);
+                                        result.setResult(Protocol.REPLY, "蓝牙接口未返回结果", state);
                                     } finally { result.finish(); }
                                 });
                             }
@@ -80,58 +82,75 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
         } catch (Throwable t) { XposedBridge.log("TwsLatency: firmware signature mismatch"); }
     }
 
-    private String call(Context context, Class<?> manager, Class<?> sbc, Class<?> a2dpType, int verb, Bundle state) {
+    private BackendState.Snapshot call(Context context, ClassLoader loader, int verb, Bundle state, long sent) {
+        Class<?> manager, a2dp;
+        try {
+            manager = Class.forName(MANAGER, false, loader);
+            Class<?> sbc = Class.forName(SBC, false, loader);
+            a2dp = Class.forName(A2DP, false, loader);
+            manager.getDeclaredField("mSbcLL");
+            manager.getDeclaredMethod("getInstance");
+            a2dp.getDeclaredMethod("getA2dpService");
+            sbc.getDeclaredMethod("getIntoCodecChange", BluetoothDevice.class);
+            sbc.getDeclaredMethod("getOutCodecChange", BluetoothDevice.class);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return new BackendState.Snapshot(BackendState.INCOMPATIBLE, "未识别到 vivo 蓝牙接口");
+        }
         Object mgr = XposedHelpers.callStaticMethod(manager, "getInstance");
         Object impl = mgr == null ? null : XposedHelpers.getObjectField(mgr, "mSbcLL");
-        Object svc = XposedHelpers.callStaticMethod(a2dpType, "getA2dpService");
-        if (impl == null || svc == null) return "模块在线，蓝牙 A2DP 服务尚未就绪。";
+        Object svc = XposedHelpers.callStaticMethod(a2dp, "getA2dpService");
+        if (impl == null || svc == null) return new BackendState.Snapshot(BackendState.BUSY, "A2DP 未就绪");
         BluetoothDevice route = (BluetoothDevice) XposedHelpers.callMethod(svc, "getActiveDevice");
-        if (route == null || !Protocol.TARGET.equalsIgnoreCase(route.getName())) {
-            return "当前没有 iQOO TWS 2 A2DP 媒体输出。"
-                    + (ownedRoute == null ? "" : "要关闭上次请求，请先重连原耳机。");
+        if (route == null || (ownedRoute != null && !route.equals(ownedRoute))) {
+            return new BackendState.Snapshot(BackendState.NO_ROUTE,
+                    ownedRoute == null ? "请选择蓝牙耳机作为媒体输出" : "请重连原耳机以恢复");
         }
-        if (!(boolean) XposedHelpers.callMethod(impl, "supportSbcLow", route)) return "固件未报告当前耳机支持此模式。";
         Object status = XposedHelpers.callMethod(svc, "getCodecStatus", route);
         Object config = status == null ? null : XposedHelpers.callMethod(status, "getCodecConfig");
-        if (config == null) return "当前编码尚未就绪；请刷新。无需开始播放。";
+        if (config == null) return new BackendState.Snapshot(BackendState.BUSY, "编码未就绪");
         int codec = (int) XposedHelpers.callMethod(config, "getCodecType");
-        boolean flagged = (boolean) XposedHelpers.callStaticMethod(sbc, "isInSbcGamingMode");
         boolean pending = XposedHelpers.getBooleanField(impl, "is_codec_pending");
         Class<?> props = XposedHelpers.findClass("android.os.SystemProperties", null);
         boolean bitpool = (boolean) XposedHelpers.callStaticMethod(props, "getBoolean", "persist.bluetooth.enablebitpool", false);
-        if (verb == Protocol.STATUS) {
-            if (route.equals(ownedRoute) && !bitpool && !flagged && codec == baselineCodec && !pending && closing) {
-                ownedRoute = null; closing = false;
-            }
-            state.putBoolean(Protocol.DIRECT_IDLE, ownedRoute == null && !bitpool && !flagged && !pending);
-            return "模块在线 · A2DP：" + codecName(codec) + "\n" + (flagged
-                    ? "固件报告 SBC 低延迟标志已启用（不等于实测延迟）"
-                    : "固件未报告 SBC 低延迟生效") + (closing ? "；已请求关闭" : "");
+        boolean idle = !bitpool && !pending;
+        if (closing && route.equals(ownedRoute) && idle && codec == baselineCodec) {
+            ownedRoute = null; closing = false;
         }
-        if (!outsideGame(context)) return "检测到游戏场景；此次未触碰蓝牙状态。退出场景后重试。";
-        if (verb == Protocol.ON) {
-            if (ownedRoute != null) return "存在本模块的直切请求；如需重试，请先关闭并刷新。";
-            if (flagged || bitpool) return "低延迟已被系统或其他入口开启；本模块不会接管。";
-        } else if (!route.equals(ownedRoute)) return "当前耳机没有本模块持有的请求；未改动。";
-        if (pending) return "固件正在切换编码，此次未改动。请稍后刷新、再试。";
-        int source = XposedHelpers.getIntField(impl, "mGameModeInValue");
-        if (source != 0) return "当前固件没有使用已经分析过的蓝牙内部入口；未改动。";
+        state.putBoolean(Protocol.DIRECT_IDLE, ownedRoute == null && idle);
+        String codecText = "A2DP · " + codecName(codec);
+        if (ownedRoute == null && !pending && bitpool)
+            return new BackendState.Snapshot(BackendState.EXTERNAL, codecText);
+        if (!outsideGame(context)) return new BackendState.Snapshot(BackendState.BLOCKED, "请退出游戏后重试");
+        if (verb == Protocol.STATUS) {
+            if (pending) return new BackendState.Snapshot(BackendState.PENDING, codecText);
+            if (closing) return new BackendState.Snapshot(BackendState.PENDING, "正在恢复编码", Protocol.OFF);
+            if (ownedRoute != null) return bitpool && codec == 0
+                    ? new BackendState.Snapshot(BackendState.ON, codecText + " · 低延迟标志已开启", Protocol.OFF)
+                    : new BackendState.Snapshot(BackendState.PENDING, codecText, Protocol.OFF);
+            return new BackendState.Snapshot(BackendState.OFF, codecText, Protocol.ON);
+        }
+        if (pending) return new BackendState.Snapshot(BackendState.BUSY, "编码切换中");
+        if (verb == Protocol.ON && ownedRoute != null)
+            return new BackendState.Snapshot(BackendState.CLEANUP, "请先关闭直切", Protocol.OFF);
+        if (verb == Protocol.OFF && !route.equals(ownedRoute))
+            return new BackendState.Snapshot(BackendState.OFF, codecText, Protocol.ON);
+        Object active = XposedHelpers.callMethod(svc, "getActiveDevice");
+        if (SystemClock.elapsedRealtime() - sent > 5000 || !route.equals(active) || !outsideGame(context))
+            return new BackendState.Snapshot(BackendState.FAILED, "请求过期或系统场景、媒体输出已变化");
         if (verb == Protocol.ON) {
             baselineCodec = codec;
-            ownedRoute = route; // retain the ability to roll back if invocation throws
+            ownedRoute = route;
         } else closing = true;
-        // Invoke the codec operation for the checked device, not the game wrapper
-        // (the wrapper logs device/scene metadata and resolves the active device again).
+        state.putBoolean(Protocol.DIRECT_IDLE, false);
+        state.putBoolean(Protocol.DIRECT_ATTEMPTED, true);
         XposedHelpers.callMethod(impl, verb == Protocol.ON ? "getIntoCodecChange" : "getOutCodecChange", route);
-        return verb == Protocol.ON ? "已请求厂商切换编码。请刷新查看固件标志；未改游戏设置。"
-                : "已请求厂商恢复编码。请刷新查看结果；未控制播放器。";
+        return new BackendState.Snapshot(BackendState.PENDING, verb == Protocol.ON ? "正在切换编码" : "正在恢复编码");
     }
     private static boolean outsideGame(Context c) {
         String pkg = Settings.System.getString(c.getContentResolver(), Protocol.GAME);
         String secure = Settings.Secure.getString(c.getContentResolver(), Protocol.MODE);
-        return "0".equals(Settings.System.getString(c.getContentResolver(), Protocol.MODE))
-                && (pkg == null || pkg.isEmpty())
-                && (secure == null || "0".equals(secure));
+        String mode = Settings.System.getString(c.getContentResolver(), Protocol.MODE);
+        return Protocol.inactiveMode(mode) && Protocol.blank(pkg) && Protocol.inactiveMode(secure);
     }
     private static String codecName(int codec) {
         switch (codec) { case 0: return "SBC"; case 1: return "AAC"; case 2: return "aptX";

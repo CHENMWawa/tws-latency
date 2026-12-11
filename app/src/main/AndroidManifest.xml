@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.twsaudio.latency"
-    android:versionCode="1" android:versionName="0.1.0-rc1">
-    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
+    android:versionCode="2" android:versionName="0.2.0-rc1">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
     <permission android:name="org.twsaudio.latency.permission.DIRECT" android:protectionLevel="signature" />
     <uses-permission android:name="org.twsaudio.latency.permission.DIRECT" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
@@ -13,6 +13,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".DirectTileService" android:exported="true"
+            android:label="@string/tile_direct" android:icon="@drawable/ic_tile_direct"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+        <service android:name=".SceneTileService" android:exported="true"
+            android:label="@string/tile_scene" android:icon="@drawable/ic_tile_scene"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="org.twsaudio.latency.shizuku" android:multiprocess="false"
             android:enabled="true" android:exported="true"

@@ -12,14 +12,14 @@ import java.util.concurrent.TimeUnit;
 import rikka.shizuku.Shizuku;
 
 final class SceneClient {
-    static String run(Context app, int verb, String pkg) throws Exception {
+    static BackendState.Snapshot run(Context app, int verb, String pkg) throws Exception {
         Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(new ComponentName(app, SceneService.class))
-                .processNameSuffix("scene").tag("scene-v1").version(1).daemon(false);
+                .processNameSuffix("scene").tag("scene-v1").version(2).daemon(false);
         CompletableFuture<IBinder> connection = new CompletableFuture<>();
         ServiceConnection callbacks = new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName name, IBinder service) { connection.complete(service); }
             @Override public void onServiceDisconnected(ComponentName name) {
-                connection.completeExceptionally(new IllegalStateException("Shizuku 服务已断开。"));
+                connection.completeExceptionally(new IllegalStateException("Shizuku 已断开"));
             }
         };
         try {
@@ -42,16 +42,21 @@ final class SceneClient {
             public SceneController.Entry get() {
                 String requested = prefs.getString("requested", null);
                 if (requested == null) return null;
-                if (!Protocol.validPackage(requested)) throw new IllegalStateException("本地回滚记录损坏。");
-                return new SceneController.Entry(requested, prefs.getString("before", null));
+                if (!Protocol.validPackage(requested)) throw new IllegalStateException("回滚记录损坏");
+                // The first release only wrote scenes when the original mode was "0".
+                String mode = prefs.getString("before_mode", "0");
+                if ("null".equals(mode)) mode = null;
+                if (!Protocol.inactiveMode(mode)) throw new IllegalStateException("回滚记录损坏");
+                return new SceneController.Entry(requested, prefs.getString("before", null), mode);
             }
             public void save(SceneController.Entry entry) {
-                if (!prefs.edit().putString("requested", entry.requested).putString("before", entry.beforePackage).commit()) {
-                    throw new IllegalStateException("无法保存本地回滚记录，未写入系统。");
+                if (!prefs.edit().putString("requested", entry.requested).putString("before", entry.beforePackage)
+                        .putString("before_mode", entry.beforeMode == null ? "null" : entry.beforeMode).commit()) {
+                    throw new IllegalStateException("无法保存回滚记录");
                 }
             }
             public void clear() {
-                if (!prefs.edit().clear().commit()) throw new IllegalStateException("无法清理本地回滚记录。");
+                if (!prefs.edit().clear().commit()) throw new IllegalStateException("无法清理回滚记录");
             }
         };
     }
@@ -60,9 +65,9 @@ final class SceneClient {
         try {
             data.writeInterfaceToken(SceneService.DESCRIPTOR);
             data.writeInt(op); data.writeString(value);
-            if (!remote.transact(SceneService.REQUEST, data, reply, 0)) throw new IllegalStateException("Shizuku 接口版本不匹配。");
+            if (!remote.transact(SceneService.REQUEST, data, reply, 0)) throw new IllegalStateException("Shizuku 接口不匹配");
             reply.readException();
-            if (reply.readInt() != 0) throw new IllegalStateException("固件拒绝操作、用户不受支持或命令超时。");
+            if (reply.readInt() != 0) throw new IllegalStateException("场景接口未响应");
             return reply.readString();
         } finally { reply.recycle(); data.recycle(); }
     }

@@ -19,10 +19,11 @@ pkg=$src/java/org/twsaudio/latency
 classpath="$deps/android-compile.jar:$deps/xposed.jar:$deps/api.jar:$deps/provider.jar:$deps/shared.jar:$deps/aidl.jar:$deps/annotation.jar"
 mkdir -p "$work"/{tests,classes,dex}
 "$JAVA" -jar "$deps/ecj.jar" -17 -encoding UTF-8 -proc:none -d "$work/tests" \
-    "$pkg/Protocol.java" "$pkg/SceneController.java" tests/SceneControllerTest.java
+    "$pkg/Protocol.java" "$pkg/BackendState.java" "$pkg/SceneController.java" tests/SceneControllerTest.java
 "$JAVA" -cp "$work/tests" org.twsaudio.latency.SceneControllerTest
+"$AAPT" package -f -m -J "$work" -M "$src/AndroidManifest.xml" -S "$src/res" -I "$deps/res-platform.jar"
 "$JAVA" -jar "$deps/ecj.jar" -17 -encoding UTF-8 -proc:none -g:source,lines \
-    -classpath "$classpath" -d "$work/classes" "$pkg"/*.java
+    -classpath "$classpath" -d "$work/classes" "$pkg"/*.java "$work/org/twsaudio/latency/R.java"
 python3 - "$work" <<'PY'
 from pathlib import Path
 import sys
@@ -33,7 +34,7 @@ with zipfile.ZipFile(root / 'app.jar', 'w') as jar:
         jar.write(src, src.relative_to(classes))
 PY
 "$JAVA" -Xmx640m -cp "$deps/r8.jar" com.android.tools.r8.D8 \
-    --release --min-api 35 --lib "$deps/android.jar" --classpath "$deps/xposed.jar" \
+    --release --min-api 33 --lib "$deps/android.jar" --classpath "$deps/xposed.jar" \
     --output "$work/dex" "$work/app.jar" "$deps/api.jar" "$deps/provider.jar" \
     "$deps/shared.jar" "$deps/aidl.jar" "$deps/annotation.jar"
 "$AAPT" package -f -M "$src/AndroidManifest.xml" -S "$src/res" -A "$src/assets" \
@@ -53,7 +54,7 @@ PY
 "$AAPT" dump badging "$work/unsigned.apk" > "$work/badging.txt"
 "$AAPT" dump xmltree "$work/unsigned.apk" AndroidManifest.xml > "$work/manifest.txt"
 if [[ -z ${APK_KEYSTORE:-} ]]; then
-    python3 tools/check_apk.py "$work/unsigned.apk" "$work/badging.txt"
+    python3 tools/check_apk.py "$work/unsigned.apk" "$work/badging.txt" "$work/manifest.txt"
     cp -- "$work/unsigned.apk" "$out/tws-latency-unsigned.apk"
     echo "Unsigned (not installable): $out/tws-latency-unsigned.apk"
 else
@@ -67,7 +68,7 @@ else
         --out "$work/signed.apk" "$work/unsigned.apk"
     "$APKSIGNER" verify --verbose --print-certs "$work/signed.apk" | tee "$work/signature.txt"
     "$ZIPALIGN" -c 4 "$work/signed.apk"
-    python3 tools/check_apk.py "$work/signed.apk" "$work/badging.txt"
+    python3 tools/check_apk.py "$work/signed.apk" "$work/badging.txt" "$work/manifest.txt"
     cp -- "$work/signed.apk" "$out/tws-latency.apk"
     cp -- "$work/signature.txt" "$out/"
     (cd "$out" && sha256sum tws-latency.apk)
