@@ -20,6 +20,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.util.Linkify;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -163,8 +164,13 @@ public final class MainActivity extends Activity {
         LinearLayout project = card(aboutContent); project.addView(text("TWS Latency", 24, ink, true));
         TextView version = text(appVersion() + "  ·  Apache-2.0", 14, muted, false);
         version.setPadding(0, dp(6), 0, dp(10)); project.addView(version);
-        LinearLayout repo = card(aboutContent); repo.setMinimumHeight(dp(92)); repo.addView(text("GitHub 仓库", 16, ink, true));
-        // Intentionally blank until a repository is published.
+        LinearLayout repo = card(aboutContent); repo.addView(text("GitHub 仓库", 16, ink, true));
+        TextView link = text("https://github.com/CHENMWawa/tws-latency", 14, accent, false);
+        link.setTextDirection(View.TEXT_DIRECTION_LTR);
+        link.setPadding(0, dp(6), 0, 0);
+        link.setLinkTextColor(accent);
+        Linkify.addLinks(link, Linkify.WEB_URLS);
+        repo.addView(link);
         diagnostic = action("复制最近一次操作结果", this::copyDiagnostic);
         LinearLayout diagnostics = card(aboutContent);
         diagnostics.addView(diagnostic, new LinearLayout.LayoutParams(-1, -2)); style(diagnostic, surface2, ink);

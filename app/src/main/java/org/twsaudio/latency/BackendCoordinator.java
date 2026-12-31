@@ -161,7 +161,8 @@ final class BackendCoordinator {
         else write(mode, requested, done);
     }
     private void write(Mode mode, int verb, Consumer<BackendState.Snapshot> done) {
-        BackendState.Snapshot blocked = verb == Protocol.ON ? interlock(mode) : null;
+        // beginScene checks the scene interlock while holding the claim lock.
+        BackendState.Snapshot blocked = mode == Mode.DIRECT && verb == Protocol.ON ? interlock(mode) : null;
         if (blocked != null) { finish(mode, blocked, done); return; }
         long started = SystemClock.elapsedRealtime();
         if (mode == Mode.SCENE && !DirectConfig.beginScene(app, verb == Protocol.ON)) {
@@ -225,9 +226,7 @@ final class BackendCoordinator {
             next.run();
         }
         if (!busy() && !queuedReads.isEmpty()) {
-            Mode next = queuedReads.iterator().next();
-            queuedReads.remove(next);
-            refresh(next);
+            refresh(queuedReads.iterator().next());
         }
     }
     private void execute(Mode mode, int verb, Consumer<BackendState.Snapshot> done) {

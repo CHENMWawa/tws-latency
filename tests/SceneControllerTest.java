@@ -7,11 +7,11 @@ final class SceneControllerTest {
         final SceneController subject = new SceneController(this, this);
         SceneController.Entry saved;
         String mode = "0", pkg, secure = "0", bitpool = "false";
-        int writes;
+        int writes, snapshots;
         boolean failMode, failAfterOn, failOff, takeover, takeoverAtSave, bitpoolAtSave, failJournal;
         public String run(int op, String value) {
             switch (op) {
-                case SceneController.READ_MODE: return mode;
+                case SceneController.READ_MODE: snapshots++; return mode;
                 case SceneController.READ_PACKAGE: return pkg;
                 case SceneController.READ_SECURE: return secure;
                 case SceneController.READ_BITPOOL: return bitpool;
@@ -49,7 +49,9 @@ final class SceneControllerTest {
         for (String invalid : new String[]{"", "single", "com..example", "com.2bad", "com.example;true", "com.example\nname"})
             check(!Protocol.validPackage(invalid));
         Fixture f = new Fixture();
-        checkState(f.status(), BackendState.OFF, Protocol.ON); f.off(); check(f.writes == 0);
+        checkState(f.status(), BackendState.OFF, Protocol.ON);
+        checkState(f.off(), BackendState.OFF, Protocol.ON);
+        check(f.snapshots == 2 && f.writes == 0 && f.saved == null);
         checkState(f.on(), BackendState.SCENE, Protocol.OFF);
         checkState(f.status(), BackendState.SCENE, Protocol.OFF);
         checkState(f.off(), BackendState.OFF, Protocol.ON);
@@ -81,10 +83,13 @@ final class SceneControllerTest {
         check("系统已退出该场景".equals(f.off().detail)); check(f.writes == before && f.saved == null);
         Fixture active = new Fixture(); active.secure = "1"; checkState(active.on(), BackendState.BLOCKED, -1); check(active.writes == 0);
         Fixture anotherScene = new Fixture(); anotherScene.pkg = "com.example.other";
-        checkState(anotherScene.on(), BackendState.BLOCKED, -1); check(anotherScene.writes == 0);
+        checkState(anotherScene.on(), BackendState.BLOCKED, -1);
+        checkState(anotherScene.off(), BackendState.BLOCKED, -1);
+        check(anotherScene.writes == 0 && anotherScene.snapshots == 2);
         for (String value : new String[]{"true", "1", "on", "yes", "y"}) {
             Fixture bitpool = new Fixture(); bitpool.bitpool = value;
             checkState(bitpool.status(), BackendState.EXTERNAL, -1);
+            checkState(bitpool.off(), BackendState.EXTERNAL, -1);
             checkState(bitpool.on(), BackendState.EXTERNAL, -1); check(bitpool.writes == 0);
         }
         Fixture race = new Fixture(); race.takeoverAtSave = true; fails(race::on);

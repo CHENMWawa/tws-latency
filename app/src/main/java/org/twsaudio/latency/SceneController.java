@@ -52,8 +52,7 @@ final class SceneController {
             entry = new Entry(pkg, seen.pkg, seen.mode);
             journal.save(entry);
             State beforeWrite = snapshot();
-            if (!beforeWrite.idle() || !Objects.equals(beforeWrite.pkg, entry.beforePackage)
-                    || !Objects.equals(beforeWrite.mode, entry.beforeMode)) {
+            if (!beforeWrite.idle() || !sameBaseline(beforeWrite, entry)) {
                 journal.clear();
                 throw new IllegalStateException("系统场景已变化");
             }
@@ -74,7 +73,7 @@ final class SceneController {
             return new BackendState.Snapshot(BackendState.SCENE, "耳机低延迟未确认", Protocol.OFF);
         }
         if (verb != Protocol.OFF) throw new IllegalArgumentException("不支持的操作。");
-        if (entry == null) return perform(Protocol.STATUS, pkg);
+        if (entry == null) return readiness(seen);
         boolean restored = restore(seen, entry);
         return new BackendState.Snapshot(BackendState.OFF, restored ? "游戏场景已恢复" : "系统已退出该场景", Protocol.ON);
     }
@@ -94,7 +93,8 @@ final class SceneController {
         else settings.run(PUT_PACKAGE, entry.beforePackage);
         State after = snapshot();
         if (!after.idle() || !sameBaseline(after, entry)) throw new IllegalStateException("未确认场景恢复");
-        return finishRestore(after, entry);
+        journal.clear();
+        return true;
     }
     private boolean finishRestore(State seen, Entry entry) throws Exception {
         journal.clear();

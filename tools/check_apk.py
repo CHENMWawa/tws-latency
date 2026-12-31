@@ -42,6 +42,7 @@ def main():
         } <= names, 'missing APK components')
         require(all(re.fullmatch(r'(?:AndroidManifest\.xml|resources\.arsc|classes\d*\.dex|res/drawable/ic_(?:app|tile_direct|tile_scene|home|info)\.xml|assets/(?:xposed_init|LICENSE\.txt|Shizuku-API-MIT\.txt|THIRD_PARTY\.txt))', n) for n in names), 'unexpected material in APK')
         require(z.read('assets/xposed_init').strip() == b'org.twsaudio.latency.BluetoothHook', 'bad module entry')
+        require(b'https://github.com/CHENMWawa/tws-latency' in z.read('classes.dex'), 'missing About link')
         classes = {c for n in names if re.fullmatch(r'classes\d*\.dex', n) for c in dex_classes(z.read(n))}
         require({'Lorg/twsaudio/latency/' + c + ';' for c in ('MainActivity', 'BluetoothHook', 'SceneService', 'SceneController', 'SceneClient', 'BackendCoordinator', 'LatencyTile', 'DirectTileService', 'SceneTileService', 'DirectConfig', 'DirectPolicy')} <= classes, 'missing backends/UI')
         require({'Lrikka/shizuku/Shizuku;', 'Lrikka/shizuku/ShizukuProvider;', 'Lmoe/shizuku/server/IShizukuService;'} <= classes, 'missing Shizuku packages')
@@ -52,7 +53,7 @@ def main():
         'moe.shizuku.manager.permission.API_V23', 'org.twsaudio.latency.permission.DIRECT',
         'android.permission.PACKAGE_USAGE_STATS',
     }, 'unexpected permission declaration')
-    require("versionCode='3'" in meta and "versionName='0.3.0-rc1'" in meta, 'wrong release version')
+    require("versionCode='4'" in meta and "versionName='0.3.0'" in meta, 'wrong release version')
     tree = manifest.read_text()
     require('".DirectConfig"' in tree and '"org.twsaudio.latency.directconfig"' in tree,
             'missing direct config provider')

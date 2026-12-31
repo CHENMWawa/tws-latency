@@ -223,7 +223,8 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
     }
     private BackendState.Snapshot change(Route seen, int verb, long sent, boolean manual) {
         boolean newClaim = verb == Protocol.ON && ownedRoute == null;
-        if (!canWrite(seen, sent)) return writeChanged();
+        // Only ON crosses a process boundary before the final write check.
+        if (verb == Protocol.ON && !canWrite(seen, sent)) return writeChanged();
         if (newClaim && !configOk("claim", manual ? "manual" : "auto"))
             return snap(BackendState.BLOCKED, "直切未就绪或 Shizuku 场景未关闭");
         if (verb == Protocol.ON && !newClaim && !manual && !configOk("claim", "repair"))

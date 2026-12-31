@@ -1,6 +1,6 @@
 # 安全与权限边界
 
-TWS Latency 是面向特定 Android 系统接口的本地蓝牙低延迟控制工具。项目当前处于测试候选阶段（RC），尚未经过独立安全审计。
+TWS Latency 是面向特定 Android 系统接口的本地蓝牙低延迟控制工具。项目尚未经过独立第三方安全审计。
 
 ## 权限与隐私模型
 
@@ -19,7 +19,7 @@ TWS Latency 是面向特定 Android 系统接口的本地蓝牙低延迟控制�
 
 1. **LSPosed 蓝牙进程接口（`BluetoothHook` ↔ 应用）**
    - 仅在 Android 14+（API 34+）且包名、进程名均为 `com.android.bluetooth` 时注册。
-   - 控制广播要求有序广播、签名权限保护、`BroadcastOptions.setShareIdentityEnabled(true)` 发送者身份校验（限定 `org.twsaudio.latency` 且属于主用户 User 0），并校验单调时钟 `elapsedRealtime()` 请求有效期（超过 5 秒拒绝），防止重放或副用户越权。
+   - 控制广播要求有序广播、签名权限保护、`BroadcastOptions.setShareIdentityEnabled(true)` 发送者身份校验（限定 `org.twsaudio.latency` 且属于主用户 User 0），并校验单调时钟 `elapsedRealtime()` 请求有效期（超过 5 秒拒绝），拒绝过期或非主用户请求。
    - `DirectConfig` ContentProvider（`android:exported="true"`）在 `call()` 入口强制核对 `Binder.getCallingUid()` 必须等于主用户下的 `com.android.bluetooth` UID，且仅返回规则位掩码、暂停状态、互斥忙标志与前台是否命中的布尔值，不向蓝牙进程传输目标应用包名列表，也不实现 `query` / `insert` / `update` / `delete` 数据表导出。
 
 2. **Shizuku 场景服务接口（`SceneClient` ↔ `SceneService`）**

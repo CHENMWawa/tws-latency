@@ -34,8 +34,7 @@ public final class DirectConfig extends ContentProvider {
         Context c = getContext();
         int caller = Binder.getCallingUid();
         try {
-            if (!UserHandle.getUserHandleForUid(caller).equals(UserHandle.getUserHandleForUid(0))
-                    || !Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))
+            if (!Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))
                     || caller != c.getPackageManager().getPackageUid(Protocol.BLUETOOTH, 0))
                 throw new SecurityException("Bluetooth process required");
         } catch (android.content.pm.PackageManager.NameNotFoundException e) { throw new SecurityException("Bluetooth unavailable"); }
@@ -48,10 +47,11 @@ public final class DirectConfig extends ContentProvider {
                 switch (method) {
                     case "read":
                         int rules = prefs.getInt(Protocol.RULES, 0);
+                        boolean paused = prefs.getBoolean(Protocol.DIRECT_PAUSED, false);
                         result.putInt(Protocol.RULES, rules);
-                        result.putBoolean(Protocol.DIRECT_PAUSED, prefs.getBoolean(Protocol.DIRECT_PAUSED, false));
+                        result.putBoolean(Protocol.DIRECT_PAUSED, paused);
                         result.putBoolean(BUSY, blocked);
-                        result.putBoolean(Protocol.MATCH, !blocked && !prefs.getBoolean(Protocol.DIRECT_PAUSED, false) && (rules & DirectPolicy.APPS) != 0
+                        result.putBoolean(Protocol.MATCH, !blocked && !paused && (rules & DirectPolicy.APPS) != 0
                                 && matches(c, prefs.getString(Protocol.TARGETS, "")));
                         break;
                     case "claim":
@@ -126,8 +126,9 @@ public final class DirectConfig extends ContentProvider {
         SharedPreferences prefs = prefs(c);
         if (!prefs.getBoolean(Protocol.DIRECT_PAUSED, false)
                 && (prefs.getInt(Protocol.RULES, 0) & (DirectPolicy.ALWAYS | DirectPolicy.APPS | DirectPolicy.CONNECT)) != 0) return true;
+        if (!prefs.contains(PENDING_BOOT)) return false;
         int before = prefs.getInt(PENDING_BOOT, -1), now = bootCount(c);
-        return prefs.contains(PENDING_BOOT) && (before < 0 || now < 0 || before == now);
+        return before < 0 || now < 0 || before == now;
     }
     private static int bootCount(Context c) {
         try { return Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, -1); }

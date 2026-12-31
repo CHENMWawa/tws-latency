@@ -15,16 +15,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Cache verified build dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps
           key: tws-latency-deps-${{ hashFiles('tools/prepare_deps.py') }}
@@ -46,3 +48,45 @@ jobs:
             -dname "CN=TWS Latency CI"
           APK_KEYSTORE="$ks" APK_KEY_ALIAS=tws OUT_DIR="$RUNNER_TEMP/out" bash build.sh
           rm -f "$ks"
+
+      - name: Sign the verified APK for official release tags
+        id: release
+        if: github.repository == 'CHENMWawa/tws-latency' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APK_KEYSTORE_B64: ${{ secrets.APK_KEYSTORE_B64 }}
+          APK_KEY_ALIAS: ${{ secrets.APK_KEY_ALIAS }}
+          APK_KS_PASS: ${{ secrets.APK_KS_PASS }}
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          grep -Fq "versionName='$ver'" build/badging.txt
+          umask 077
+          ks="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$APK_KEYSTORE_B64" | base64 -d > "$ks"
+          unset APK_KEYSTORE_B64
+          mkdir -p dist
+          apksigner sign --ks "$ks" --ks-type PKCS12 --ks-key-alias "$APK_KEY_ALIAS" \
+            --ks-pass env:APK_KS_PASS --v1-signing-enabled false --v2-signing-enabled true \
+            --v3-signing-enabled true --v4-signing-enabled false \
+            --out "dist/TWS-Latency-$ver.apk" build/tws-latency-unsigned.apk
+
+      - name: Verify official certificate and signed APK
+        if: steps.release.outcome == 'success'
+        run: |
+          set -euo pipefail
+          apk="dist/TWS-Latency-${GITHUB_REF_NAME#v}.apk"
+          apksigner verify --verbose --print-certs "$apk" | tee dist/signature.txt
+          grep -Fxi 'Signer #1 certificate SHA-256 digest: 1db061bafe90e70bd7f31a6285b53519ee8cc7ce3d199d86c0733798b9a1ab17' dist/signature.txt
+          zipalign -c 4 "$apk"
+          python3 tools/check_apk.py "$apk" build/badging.txt build/manifest.txt
+          sha256sum "$apk"
+
+      - name: Upload signed tag APK artifact
+        if: steps.release.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-apk-${{ github.ref_name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
