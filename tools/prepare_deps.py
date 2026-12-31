@@ -14,7 +14,7 @@ INPUTS = {
     'platform.zip': (GOOGLE + 'android/repository/platform-35_r02.zip', '0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0'),
     'platform34.zip': (GOOGLE + 'android/repository/platform-34-ext7_r03.zip', '16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3'),
     'ecj.jar': (CENTRAL + 'org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar', '97c566b120009c203a2fc8b291f4a9adbc171cf1ccb70f06f6b4e1828c00ce8e'),
-    'r8.jar': (GOOGLE + 'android/maven2/com/android/tools/r8/8.7.18/r8-8.7.18.jar', 'badba8e0fd96dc9f41f53a0686f20fc08f1172a9816461fec13b6635b7c883fa'),
+    'r8.jar': (GOOGLE + 'android/maven2/com/android/tools/r8/8.7.18/r8-8.7.18.jar', '58366f77067207c39a17d469de7b05701d2877212a9c55201bcb0af43e59e903'),
     'xposed.jar': ('https://api.xposed.info/de/robv/android/xposed/api/82/api-82.jar', 'f48c635f1c7469fdec0e00ad2ea0b7a6b2f5b55065784a35b7ca3a84615e8e25'),
     'annotation.jar': (GOOGLE + 'dl/android/maven2/androidx/annotation/annotation/1.3.0/annotation-1.3.0.jar', '97dc45afefe3a1e421da42b8b6e9f90491477c45fc6178203e3a5e8a05ee8553'),
 }

@@ -61,4 +61,14 @@ unset APK_KS_PASS
 - 构建验证：主机场景测试（状态及操作方向、空／缺失原值、只读查询、接管与回滚）、LSPosed 自动化规则与超时的主机测试、两后端及磁贴声明静态检查、签名与对齐。主机测试不验证 vivo 私有接口、Android 跨进程通信或实机延迟。
 - 原型实验曾在特定固件触发厂商低延迟，但不是此 APK 的实机验收；默认游戏包名亦未验收。实机步骤见 [验收清单](docs/TESTING.md)。
 
+### 发行包校验
+
+从 [GitHub Releases](https://github.com/CHENMWawa/tws-latency/releases) 下载对应版本的 APK（或源码压缩包）与 `SHA256SUMS` 后，可在下载目录执行：
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+更多说明见 [版本记录](CHANGELOG.md) · [开发与构建](CONTRIBUTING.md) · [安全与权限边界](SECURITY.md) · [第三方声明](NOTICE.md)。
+
 源码使用 [Apache-2.0](LICENSE)。保留 [Shizuku API 的 MIT 许可证](licenses/Shizuku-API-MIT.txt) 与 [第三方说明](app/src/main/assets/THIRD_PARTY.txt)。Xposed API 只用于编译，不随 APK 分发。项目与 iQOO、vivo、LSPosed、Shizuku 和 KernelSU 无隶属关系。
