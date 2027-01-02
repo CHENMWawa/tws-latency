@@ -29,8 +29,10 @@ git diff --check
 `build.sh` 会依次执行：
 
 1. `tools/prepare_deps.py`：校验所有固定版本依赖（Android 35/34 平台库、ECJ 3.38.0、R8 8.7.18、Xposed API 82、AndroidX Annotation 1.3.0、Shizuku 13.1.5）的 SHA-256。
-2. 主机单元测试：`SceneControllerTest`（游戏场景读写、空/缺失原值回滚、外部接管与异常中断）与 `DirectPolicyTest`（LSPosed 自动化规则组合、前台有效期、手动暂停覆盖与切换超时边界）。
+2. 主机单元测试：`SceneControllerTest`（游戏场景读写、空/缺失原值回滚、外部接管与异常中断）与 `DirectPolicyTest`（LSPosed 按需轮询、自动化规则组合、前台有效期、手动暂停与切换超时边界）。
 3. 资源编译、ECJ 编译、D8 字节码转换、`zipalign` 对齐，以及 `tools/check_apk.py` 静态结构检查（ZIP 条目白名单、DEX 类完整性、Xposed 仅编译期依赖不打包、权限白名单与双磁贴声明）。
+
+本地构建与 CI 共用 `tools/sign_apk.sh`，直接签名已对齐的 APK。CI 每次只编译一次，普通分支和 PR 使用临时证书，官方版本标签使用正式证书。
 
 如需生成可安装的签名 APK，请使用自行生成并妥善保管的签名证书，具体命令见 [README.md](README.md#从源码构建)。
 

@@ -14,7 +14,7 @@ import rikka.shizuku.Shizuku;
 final class SceneClient {
     static BackendState.Snapshot run(Context app, int verb, String pkg) throws Exception {
         Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(new ComponentName(app, SceneService.class))
-                .processNameSuffix("scene").tag("scene-v1").version(2).daemon(false);
+                .processNameSuffix("scene").tag("scene-v1").version(3).daemon(false);
         CompletableFuture<IBinder> connection = new CompletableFuture<>();
         ServiceConnection callbacks = new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName name, IBinder service) { connection.complete(service); }
@@ -29,6 +29,7 @@ final class SceneClient {
                     journal(app.getSharedPreferences("scene_journal", Context.MODE_PRIVATE)));
             return controller.perform(verb, pkg);
         } finally {
+            // Shizuku 13.1.5 separates remote destruction from callback removal.
             try { Shizuku.unbindUserService(args, callbacks, true); } catch (RuntimeException ignored) {}
             try { Shizuku.unbindUserService(args, callbacks, false); } catch (RuntimeException ignored) {}
         }

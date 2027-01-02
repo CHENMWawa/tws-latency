@@ -43,9 +43,9 @@ public final class DirectConfig extends ContentProvider {
             Bundle result = new Bundle();
             SharedPreferences prefs = prefs(c);
             synchronized (LOCK) {
-                boolean blocked = sceneWriting || SceneClient.hasJournal(c);
                 switch (method) {
                     case "read":
+                        boolean blocked = sceneBusy(c);
                         int rules = prefs.getInt(Protocol.RULES, 0);
                         boolean paused = prefs.getBoolean(Protocol.DIRECT_PAUSED, false);
                         result.putInt(Protocol.RULES, rules);
@@ -55,7 +55,7 @@ public final class DirectConfig extends ContentProvider {
                                 && matches(c, prefs.getString(Protocol.TARGETS, "")));
                         break;
                     case "claim":
-                        if (!blocked && canClaim(c, prefs, arg))
+                        if (!sceneBusy(c) && canClaim(c, prefs, arg))
                             result.putBoolean(OK, prefs.edit().putInt(PENDING_BOOT, bootCount(c)).commit());
                         break;
                     case "release":
@@ -69,6 +69,7 @@ public final class DirectConfig extends ContentProvider {
             return result;
         } finally { Binder.restoreCallingIdentity(identity); }
     }
+    private static boolean sceneBusy(Context c) { return sceneWriting || SceneClient.hasJournal(c); }
     private boolean canClaim(Context c, SharedPreferences prefs, String reason) {
         if ("manual".equals(reason)) return true;
         if (prefs.getBoolean(Protocol.DIRECT_PAUSED, false)) return false;
@@ -95,7 +96,7 @@ public final class DirectConfig extends ContentProvider {
         UsageEvents events = c.getSystemService(UsageStatsManager.class).queryEvents(usageCursor, now);
         if (events == null) return false;
         UsageEvents.Event event = new UsageEvents.Event();
-        while (events.hasNextEvent() && events.getNextEvent(event)) {
+        while (events.getNextEvent(event)) {
             int type = event.getEventType();
             if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
                 lastResumed = event.getPackageName();

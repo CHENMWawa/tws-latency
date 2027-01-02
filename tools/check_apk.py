@@ -6,6 +6,7 @@ import re
 import struct
 import sys
 import zipfile
+from xml.etree import ElementTree
 
 
 def require(ok, reason):
@@ -53,7 +54,11 @@ def main():
         'moe.shizuku.manager.permission.API_V23', 'org.twsaudio.latency.permission.DIRECT',
         'android.permission.PACKAGE_USAGE_STATS',
     }, 'unexpected permission declaration')
-    require("versionCode='4'" in meta and "versionName='0.3.0'" in meta, 'wrong release version')
+    source = pathlib.Path(__file__).resolve().parents[1] / 'app/src/main/AndroidManifest.xml'
+    attrs = ElementTree.parse(source).getroot().attrib
+    for name in ('versionCode', 'versionName'):
+        expected = attrs['{http://schemas.android.com/apk/res/android}' + name]
+        require(f"{name}='{expected}'" in meta, f'wrong {name}, expected {expected}')
     tree = manifest.read_text()
     require('".DirectConfig"' in tree and '"org.twsaudio.latency.directconfig"' in tree,
             'missing direct config provider')

@@ -24,8 +24,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -34,12 +33,14 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
     private static final String MANAGER = "com.android.bluetooth.vivo.GameModeManager";
     private static final String SBC = "com.android.bluetooth.vivo.SbcLowLatancy";
     private static final String A2DP = "com.android.bluetooth.a2dp.A2dpService";
-    private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
     private final DirectPolicy policy = new DirectPolicy();
     private Context context;
     private Class<?> manager, a2dp, properties;
     private BluetoothDevice lastRoute, ownedRoute;
-    private boolean closing, confirmed, repaired, registered, configBlocked, probeAgain;
+    private boolean closing, confirmed, repaired, registered, probeAgain;
+    // A Bluetooth restart may have left a persisted claim without an owned route.
+    private boolean releasePending = true;
     private int baselineCodec;
     private long deadline, stableSince, lostSince, flagPendingSince;
     private ScheduledFuture<?> scheduled;
@@ -54,6 +55,9 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
                     Context c = (Context) param.args[0];
                     if (!Protocol.BLUETOOTH.equals(c.getPackageName()) || registered) return;
                     context = c;
+                    // Keep serial execution, but let the worker exit when there is no next check.
+                    worker.setKeepAliveTime(10, TimeUnit.SECONDS);
+                    worker.allowCoreThreadTimeOut(true);
                     try {
                         c.registerReceiver(new BroadcastReceiver() {
                             @Override public void onReceive(Context ignored, Intent i) { receive(this, i); }
@@ -62,12 +66,11 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
                         events.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
                         events.addAction(Protocol.ACTIVE_ROUTE);
                         events.addAction(Protocol.CODEC_CHANGED);
-                        c.registerReceiver(new BroadcastReceiver() {
+                        BroadcastReceiver refresh = new BroadcastReceiver() {
                             @Override public void onReceive(Context ignored, Intent i) { worker.execute(BluetoothHook.this::update); }
-                        }, events, "android.permission.BLUETOOTH_PRIVILEGED", null, Context.RECEIVER_EXPORTED);
-                        c.registerReceiver(new BroadcastReceiver() {
-                            @Override public void onReceive(Context ignored, Intent i) { worker.execute(BluetoothHook.this::update); }
-                        }, new IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED);
+                        };
+                        c.registerReceiver(refresh, events, "android.permission.BLUETOOTH_PRIVILEGED", null, Context.RECEIVER_EXPORTED);
+                        c.registerReceiver(refresh, new IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED);
                         ContentObserver game = new ContentObserver(null) {
                             @Override public void onChange(boolean selfChange) { worker.execute(BluetoothHook.this::update); }
                         };
@@ -147,21 +150,11 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
         if (scheduled != null) scheduled.cancel(false);
         if (probeAgain) {
             scheduled = worker.schedule(this::update, 500, TimeUnit.MILLISECONDS);
-        } else if (a2dp != null && policy.watches() && (lastRoute != null || ownedRoute != null)) {
+        } else if (policy.needsPolling(lastRoute != null, ownedRoute != null)) {
             scheduled = worker.schedule(this::update, 3, TimeUnit.SECONDS);
         }
     }
 
-    private boolean loadPolicy(long now) {
-        Bundle value = config("read", null);
-        configBlocked = value == null || value.getBoolean(DirectConfig.BUSY);
-        if (value != null) {
-            policy.configure(value.getInt(Protocol.RULES));
-            policy.pause(value.getBoolean(Protocol.DIRECT_PAUSED));
-            policy.foreground(value.getBoolean(Protocol.MATCH), now);
-        } else policy.expire(now);
-        return value != null;
-    }
     private Bundle config(String method, String arg) {
         try { return context.getContentResolver().call(DirectConfig.URI, method, arg, null); }
         catch (RuntimeException e) { return null; }
@@ -175,7 +168,7 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
         if (manager == null || !unlocked()) return unavailable();
         if (verb == Protocol.OFF) {
             if (!configOk("pause", null)) return new BackendState.Snapshot(BackendState.FAILED, "未能保存暂停状态", Protocol.OFF);
-            policy.manualOff();
+            policy.pause(true);
         }
         Route seen = inspect();
         if (verb == Protocol.STATUS) return state(seen);
@@ -198,11 +191,18 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
     }
     private BackendState.Snapshot reconcile(boolean configRequest) {
         if (manager == null || !unlocked()) return unavailable();
-        boolean loaded = loadPolicy(SystemClock.elapsedRealtime());
-        if (configRequest && !loaded) return snap(BackendState.FAILED, "蓝牙进程未能读取自动化设置");
         Route seen = inspect();
+        if (!configRequest && seen.route == null && ownedRoute == null) return state(seen);
+        Bundle settings = config("read", null);
         long now = SystemClock.elapsedRealtime();
-        if (configBlocked || !ready(seen) || seen.pending
+        if (settings == null) {
+            policy.expire(now);
+            return configRequest ? snap(BackendState.FAILED, "蓝牙进程未能读取自动化设置") : state(seen);
+        }
+        policy.configure(settings.getInt(Protocol.RULES));
+        policy.pause(settings.getBoolean(Protocol.DIRECT_PAUSED));
+        policy.foreground(settings.getBoolean(Protocol.MATCH), now);
+        if (settings.getBoolean(DirectConfig.BUSY) || !ready(seen) || seen.pending
                 || (ownedRoute != null && DirectPolicy.inFlight(confirmed, now, deadline))) return state(seen);
         if (ownedRoute == null) {
             if (!seen.bitpool && policy.mayEnter()) {
@@ -225,8 +225,10 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
         boolean newClaim = verb == Protocol.ON && ownedRoute == null;
         // Only ON crosses a process boundary before the final write check.
         if (verb == Protocol.ON && !canWrite(seen, sent)) return writeChanged();
-        if (newClaim && !configOk("claim", manual ? "manual" : "auto"))
+        if (newClaim && !configOk("claim", manual ? "manual" : "auto")) {
+            releasePending = true;
             return snap(BackendState.BLOCKED, "直切未就绪或 Shizuku 场景未关闭");
+        }
         if (verb == Protocol.ON && !newClaim && !manual && !configOk("claim", "repair"))
             return snap(BackendState.BLOCKED, "自动化已暂停或系统场景已变化");
         if (newClaim) {
@@ -234,7 +236,7 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
             try {
                 stillReady = canWrite(seen, sent) && codecType(seen.service, seen.route) == seen.codec && !bitpool();
                 if (!stillReady) return writeChanged();
-            } finally { if (!stillReady) config("release", null); }
+            } finally { if (!stillReady) release(); }
             baselineCodec = seen.codec;
             ownedRoute = seen.route;
             repaired = false;
@@ -298,7 +300,7 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
                     if (now - stableSince >= 15_000) repaired = false;
                 } else stableSince = 0;
             }
-        } else if (impl != null && !pending && !bitpool) config("release", null);
+        } else if (releasePending && impl != null && !pending && !bitpool) release();
         if (route != null && !route.equals(lastRoute)) policy.routeChanged();
         if (route != null || ownedRoute == null) lastRoute = route;
         probeAgain = DirectPolicy.shouldProbe(now, ownedRoute != null, confirmed, deadline, flagPendingSince, lostSince != 0);
@@ -313,7 +315,7 @@ public final class BluetoothHook implements IXposedHookLoadPackage {
         ownedRoute = null;
         closing = confirmed = repaired = false;
         lostSince = stableSince = 0;
-        config("release", null);
+        releasePending = config("release", null) == null;
     }
     private BackendState.Snapshot state(Route seen) {
         if (seen.route == null || (ownedRoute != null && !seen.route.equals(ownedRoute)))

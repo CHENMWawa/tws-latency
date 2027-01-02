@@ -48,7 +48,7 @@ public final class MainActivity extends Activity {
     private LinearLayout segment, sceneBox, automationBox;
     private View home, aboutPage;
     private TextView header, status, detail, packageText, automationStatus;
-    private Button direct, scene, homeNav, aboutNav, primary, refresh, addDirect, addScene, automationEdit, automationPause, diagnostic;
+    private Button direct, scene, homeNav, aboutNav, primary, refresh, automationEdit, automationPause, diagnostic;
     private ImageView indicator;
     private ProgressBar progress;
     private int bg, surface, surface2, ink, muted, accent, onAccent, selected, onSelected, good, goodBg, amber, amberBg;
@@ -66,7 +66,6 @@ public final class MainActivity extends Activity {
         palette();
         buildUi();
         applyIntent(getIntent());
-        render();
         Shizuku.addRequestPermissionResultListener(permission);
     }
     @Override protected void onResume() {
@@ -82,8 +81,6 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i); setIntent(i); applyIntent(i);
-        if (!about) backend.ensure(mode);
-        render();
     }
     private void applyIntent(Intent i) {
         String open = i.getStringExtra(LatencyTile.OPEN_MODE);
@@ -155,7 +152,8 @@ public final class MainActivity extends Activity {
         LinearLayout tiles = card(homeContent); tiles.addView(text("控制中心", 17, ink, true));
         TextView tileHelp = text("也可在控制中心的编辑页手动添加。", 13, muted, false);
         tileHelp.setPadding(0, dp(5), 0, dp(8)); tiles.addView(tileHelp);
-        addDirect = action("添加 LSPosed", () -> addTile(false)); addScene = action("添加免 Root", () -> addTile(true));
+        Button addDirect = action("添加 LSPosed", () -> addTile(false));
+        Button addScene = action("添加免 Root", () -> addTile(true));
         LinearLayout tileButtons = new LinearLayout(this); tiles.addView(tileButtons); weighted(tileButtons, addDirect);
         LinearLayout.LayoutParams adj = new LinearLayout.LayoutParams(0, -2, 1); adj.setMarginStart(dp(8)); tileButtons.addView(addScene, adj);
         style(addDirect, surface2, ink); style(addScene, surface2, ink);
@@ -188,18 +186,25 @@ public final class MainActivity extends Activity {
         header.setText(about ? "关于" : "蓝牙低延迟");
         home.setVisibility(about ? View.GONE : View.VISIBLE); aboutPage.setVisibility(about ? View.VISIBLE : View.GONE);
         segment.setVisibility(about ? View.GONE : View.VISIBLE);
-        pick(homeNav, !about); pick(aboutNav, about); pick(direct, !isScene()); pick(scene, isScene());
+        pick(homeNav, !about); pick(aboutNav, about);
+        if (about) {
+            diagnostic.setEnabled(backend.lastOperation() != null);
+            return;
+        }
+        pick(direct, !isScene()); pick(scene, isScene());
         sceneBox.setVisibility(isScene() ? View.VISIBLE : View.GONE);
         automationBox.setVisibility(isScene() ? View.GONE : View.VISIBLE);
-        int rules = rules();
-        boolean paused = paused();
-        automationStatus.setText(rules == 0 ? "未设置规则" : paused ? "已暂停" :
-                (rules & DirectPolicy.APPS) != 0 && !DirectConfig.usageAllowed(this) ? "按应用开启需要使用情况访问权限" : "规则已设置");
-        automationPause.setText(paused ? "恢复自动化" : "暂停自动化");
-        automationPause.setVisibility(rules == 0 ? View.GONE : View.VISIBLE);
-        automationPause.setEnabled(!backend.busy()); automationEdit.setEnabled(!backend.busy());
-        diagnostic.setEnabled(backend.lastOperation() != null);
-        packageText.setText(backend.prefs.getString(BackendCoordinator.PACKAGE, Protocol.DEFAULT_PACKAGE));
+        if (isScene()) {
+            packageText.setText(backend.prefs.getString(BackendCoordinator.PACKAGE, Protocol.DEFAULT_PACKAGE));
+        } else {
+            int rules = rules();
+            boolean paused = paused();
+            automationStatus.setText(rules == 0 ? "未设置规则" : paused ? "已暂停" :
+                    (rules & DirectPolicy.APPS) != 0 && !DirectConfig.usageAllowed(this) ? "按应用开启需要使用情况访问权限" : "规则已设置");
+            automationPause.setText(paused ? "恢复自动化" : "暂停自动化");
+            automationPause.setVisibility(rules == 0 ? View.GONE : View.VISIBLE);
+            automationPause.setEnabled(!backend.busy()); automationEdit.setEnabled(!backend.busy());
+        }
         BackendState.Snapshot current = backend.state(mode);
         status.setText(current.state.title);
         detail.setText(current.detail == null || current.detail.isEmpty()
@@ -307,20 +312,17 @@ public final class MainActivity extends Activity {
     private void addTile(boolean compat) {
         StatusBarManager bar = getSystemService(StatusBarManager.class);
         if (bar == null) { toast("请在控制中心编辑页添加"); return; }
-        addDirect.setEnabled(false); addScene.setEnabled(false);
         try {
             bar.requestAddTileService(new ComponentName(this, compat ? SceneTileService.class : DirectTileService.class),
                     getString(compat ? R.string.tile_scene : R.string.tile_direct),
                     Icon.createWithResource(this, compat ? R.drawable.ic_tile_scene : R.drawable.ic_tile_direct), getMainExecutor(), result -> {
                         if (isDestroyed()) return;
-                        addDirect.setEnabled(true); addScene.setEnabled(true);
                         if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) toast("已添加");
                         else if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) toast("已在控制中心");
                         else if (result != StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED) toast("请在控制中心编辑页添加");
                     });
-            addDirect.postDelayed(() -> { addDirect.setEnabled(true); addScene.setEnabled(true); }, 12000);
         } catch (RuntimeException e) {
-            addDirect.setEnabled(true); addScene.setEnabled(true); toast("请在控制中心编辑页添加");
+            toast("请在控制中心编辑页添加");
         }
     }
     private void editPackage() {

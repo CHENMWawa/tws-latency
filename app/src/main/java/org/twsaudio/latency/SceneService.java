@@ -6,6 +6,7 @@ import android.os.Binder;
 import android.os.Parcel;
 import android.os.Process;
 import android.os.UserHandle;
+import android.os.UserManager;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -16,11 +17,13 @@ public final class SceneService extends Binder {
     static final String DESCRIPTOR = Protocol.APP + ".ScenePortV1";
     static final int REQUEST = FIRST_CALL_TRANSACTION;
     private final int owner;
+    private final UserManager users;
 
     public SceneService(Context context) throws Exception {
         owner = context.getPackageManager().getPackageUid(Protocol.APP, 0);
         if (owner < Process.FIRST_APPLICATION_UID || !UserHandle.getUserHandleForUid(owner).equals(UserHandle.getUserHandleForUid(0)))
             throw new SecurityException("Scene service requires the device owner user");
+        users = context.getSystemService(UserManager.class);
         attachInterface(null, DESCRIPTOR);
     }
 
@@ -45,7 +48,7 @@ public final class SceneService extends Binder {
 
     private synchronized String run(int op, String arg) throws Exception {
         // These settings and the rollback journal still belong to the device owner.
-        if (!"0".equals(cmd("/system/bin/am", "get-current-user"))) throw new IllegalStateException();
+        if (!users.isUserForeground()) throw new IllegalStateException();
         switch (op) {
             case SceneController.READ_MODE: return get("system", Protocol.MODE);
             case SceneController.READ_PACKAGE: return get("system", Protocol.GAME);

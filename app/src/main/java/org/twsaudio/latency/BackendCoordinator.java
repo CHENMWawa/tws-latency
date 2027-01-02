@@ -19,13 +19,10 @@ import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.Set;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import rikka.shizuku.Shizuku;
 
@@ -38,22 +35,20 @@ final class BackendCoordinator {
     private final Context app;
     final SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService work = Executors.newSingleThreadExecutor();
     private final BackendState.Snapshot[] states = new BackendState.Snapshot[Mode.values().length];
     private final Map<Runnable, Supplier<Mode>> observers = new LinkedHashMap<>();
-    private final Set<Mode> queuedReads = new LinkedHashSet<>();
+    private final EnumSet<Mode> dirty = EnumSet.allOf(Mode.class);
     private Mode running;
     private boolean writing;
     private Runnable queuedToggle;
-    private final boolean[] stale = {true, true};
     private String lastOperation;
     private final Runnable directChanged = () -> {
-        invalidate(Mode.DIRECT);
+        refresh(Mode.DIRECT);
         BackendState.Snapshot scene = states[Mode.SCENE.ordinal()];
-        if (scene != null && (scene.action == Protocol.ON || scene.state == BackendState.EXTERNAL)) invalidate(Mode.SCENE);
+        if (scene != null && (scene.action == Protocol.ON || scene.state == BackendState.EXTERNAL)) refresh(Mode.SCENE);
         notifyChanged();
     };
-    private final Runnable sceneChanged = () -> invalidate(Mode.SCENE);
+    private final Runnable sceneChanged = () -> refresh(Mode.SCENE);
 
     static BackendCoordinator get(Context context) {
         if (instance == null) instance = new BackendCoordinator(context.getApplicationContext());
@@ -62,8 +57,8 @@ final class BackendCoordinator {
     private BackendCoordinator(Context app) {
         this.app = app;
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        Shizuku.addBinderReceivedListener(() -> main.post(this::onShizukuChanged));
-        Shizuku.addBinderDeadListener(() -> main.post(this::onShizukuChanged));
+        Shizuku.addBinderReceivedListener(() -> main.post(sceneChanged));
+        Shizuku.addBinderDeadListener(() -> main.post(sceneChanged));
         IntentFilter bluetooth = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
         bluetooth.addAction(Protocol.CHANGED);
         app.registerReceiver(new BroadcastReceiver() {
@@ -85,26 +80,28 @@ final class BackendCoordinator {
         app.getContentResolver().registerContentObserver(Settings.System.getUriFor(Protocol.GAME), false, game);
         app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Protocol.MODE), false, game);
     }
-    private void onShizukuChanged() {
-        invalidate(Mode.SCENE);
-    }
-    private void invalidate(Mode mode) {
-        stale[mode.ordinal()] = true;
-        if (observes(mode) && (running != mode || writing)) refresh(mode);
-    }
     void observe(Runnable listener, Supplier<Mode> mode) { observers.put(listener, mode); }
+    void refresh(Mode mode) {
+        dirty.add(mode);
+        ensure(mode);
+    }
     void ensure(Mode mode) {
-        if (running != mode && (stale[mode.ordinal()] || states[mode.ordinal()] == null)) refresh(mode);
+        if (busy() || !dirty.contains(mode) || !observes(mode)) return;
+        begin(mode, false);
+        execute(mode, Protocol.STATUS, reply -> finish(mode, reply, null));
+    }
+    private void begin(Mode mode, boolean write) {
+        dirty.remove(mode);
+        running = mode;
+        writing = write;
+        notifyChanged();
     }
     String lastOperation() { return lastOperation; }
     void configureDirect(int rules, String packages, boolean paused, Consumer<BackendState.Snapshot> done) {
         if (busy()) { done.accept(result(BackendState.BUSY, "正在操作，请重试设置")); return; }
         DirectConfig.saveRules(app, rules, packages, paused);
-        stale[Mode.SCENE.ordinal()] = true;
-        running = Mode.DIRECT;
-        stale[Mode.DIRECT.ordinal()] = false;
-        writing = true;
-        notifyChanged();
+        dirty.add(Mode.SCENE);
+        begin(Mode.DIRECT, true);
         execute(Mode.DIRECT, Protocol.CONFIG, reply -> {
             Consumer<BackendState.Snapshot> configured = result -> {
                 lastOperation = "LSPosed · 自动化设置已保存 · " + result.state.title
@@ -127,15 +124,6 @@ final class BackendCoordinator {
         BackendState.Snapshot blocked = current.action == Protocol.ON ? interlock(mode) : null;
         return blocked != null ? blocked : current;
     }
-    void refresh(Mode mode) {
-        if (busy()) { queuedReads.add(mode); return; }
-        queuedReads.remove(mode);
-        running = mode;
-        writing = false;
-        stale[mode.ordinal()] = false;
-        notifyChanged();
-        execute(mode, Protocol.STATUS, reply -> finish(mode, reply, null));
-    }
     void toggle(Mode mode, Consumer<BackendState.Snapshot> done) {
         // The first tap may arrive while onStartListening is still reading either tile.
         if (busy() && !writing && queuedToggle == null) {
@@ -149,10 +137,7 @@ final class BackendCoordinator {
     }
     private void startWrite(Mode mode, int requested, Consumer<BackendState.Snapshot> done) {
         if (busy()) { if (done != null) done.accept(result(BackendState.BUSY, "请稍后重试")); return; }
-        running = mode;
-        stale[mode.ordinal()] = false;
-        writing = true;
-        notifyChanged();
+        begin(mode, true);
         // A tile never chooses an action from a cached color; resolve fresh state under this same lock.
         if (requested < 0) execute(mode, Protocol.STATUS, status -> {
             if (status.action < 0) finish(mode, status, done);
@@ -178,9 +163,7 @@ final class BackendCoordinator {
             if (done != null) done.accept(reply);
         };
         execute(mode, verb, reply -> {
-            Mode other = mode == Mode.DIRECT ? Mode.SCENE : Mode.DIRECT;
-            stale[other.ordinal()] = true;
-            if (observes(other)) queuedReads.add(other);
+            dirty.add(mode == Mode.DIRECT ? Mode.SCENE : Mode.DIRECT);
             if (mode == Mode.DIRECT && reply.state == BackendState.PENDING) checkDirect(started, record);
             else if (mode == Mode.SCENE && reply.state == BackendState.FAILED && SceneClient.hasJournal(app)) {
                 execute(mode, Protocol.STATUS, latest -> finish(mode, latest.action == Protocol.OFF
@@ -215,19 +198,19 @@ final class BackendCoordinator {
     }
     private void finish(Mode mode, BackendState.Snapshot reply, Consumer<BackendState.Snapshot> done) {
         states[mode.ordinal()] = reply;
-        if (stale[mode.ordinal()] && observes(mode)) queuedReads.add(mode);
         running = null;
         writing = false;
         if (done != null) done.accept(reply);
         notifyChanged();
-        if (!busy() && queuedToggle != null) {
+        if (busy()) return;
+        if (queuedToggle != null) {
             Runnable next = queuedToggle;
             queuedToggle = null;
             next.run();
+            return;
         }
-        if (!busy() && !queuedReads.isEmpty()) {
-            refresh(queuedReads.iterator().next());
-        }
+        // Hidden pages stay dirty until they become visible again.
+        for (Mode next : Mode.values()) ensure(next);
     }
     private void execute(Mode mode, int verb, Consumer<BackendState.Snapshot> done) {
         if (!Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))) {
@@ -237,7 +220,8 @@ final class BackendCoordinator {
         BackendState.Snapshot unavailable = scenePrerequisite();
         if (unavailable != null) { main.post(() -> done.accept(unavailable)); return; }
         String pkg = prefs.getString(PACKAGE, Protocol.DEFAULT_PACKAGE);
-        work.execute(() -> {
+        // The coordinator already serializes requests. Keep no idle Shizuku worker.
+        new Thread(() -> {
             BackendState.Snapshot reply;
             try { reply = SceneClient.run(app, verb, pkg); }
             catch (Exception e) {
@@ -246,7 +230,7 @@ final class BackendCoordinator {
             }
             BackendState.Snapshot answer = reply;
             main.post(() -> done.accept(answer));
-        });
+        }, "TwsScene").start();
     }
     private void direct(int verb, Consumer<BackendState.Snapshot> done) {
         if (Build.VERSION.SDK_INT < Protocol.DIRECT_MIN_API) {

@@ -39,14 +39,15 @@ jobs:
       - name: Run host unit tests and unsigned APK checks
         run: FETCH=1 bash build.sh
 
-      - name: Verify signed APK packaging path with ephemeral keystore
+      - name: Test signing with an ephemeral keystore
+        if: github.ref_type != 'tag' || github.repository != 'CHENMWawa/tws-latency'
         run: |
           ks="$RUNNER_TEMP/ci-ephemeral.p12"
           export APK_KS_PASS="ci-ephemeral-pass-only"
           keytool -genkeypair -alias tws -keystore "$ks" -storetype PKCS12 \
             -storepass "$APK_KS_PASS" -keyalg RSA -keysize 3072 -validity 1 \
             -dname "CN=TWS Latency CI"
-          APK_KEYSTORE="$ks" APK_KEY_ALIAS=tws OUT_DIR="$RUNNER_TEMP/out" bash build.sh
+          APK_KEYSTORE="$ks" APK_KEY_ALIAS=tws bash tools/sign_apk.sh build/tws-latency-unsigned.apk "$RUNNER_TEMP/out"
           rm -f "$ks"
 
       - name: Sign the verified APK for official release tags
@@ -65,20 +66,14 @@ jobs:
           trap 'rm -f "$ks"' EXIT
           printf '%s' "$APK_KEYSTORE_B64" | base64 -d > "$ks"
           unset APK_KEYSTORE_B64
-          mkdir -p dist
-          apksigner sign --ks "$ks" --ks-type PKCS12 --ks-key-alias "$APK_KEY_ALIAS" \
-            --ks-pass env:APK_KS_PASS --v1-signing-enabled false --v2-signing-enabled true \
-            --v3-signing-enabled true --v4-signing-enabled false \
-            --out "dist/TWS-Latency-$ver.apk" build/tws-latency-unsigned.apk
+          APK_KEYSTORE="$ks" bash tools/sign_apk.sh build/tws-latency-unsigned.apk dist
+          mv dist/tws-latency.apk "dist/TWS-Latency-$ver.apk"
 
       - name: Verify official certificate and signed APK
         if: steps.release.outcome == 'success'
         run: |
-          set -euo pipefail
           apk="dist/TWS-Latency-${GITHUB_REF_NAME#v}.apk"
-          apksigner verify --verbose --print-certs "$apk" | tee dist/signature.txt
           grep -Fxi 'Signer #1 certificate SHA-256 digest: 1db061bafe90e70bd7f31a6285b53519ee8cc7ce3d199d86c0733798b9a1ab17' dist/signature.txt
-          zipalign -c 4 "$apk"
           python3 tools/check_apk.py "$apk" build/badging.txt build/manifest.txt
           sha256sum "$apk"
 

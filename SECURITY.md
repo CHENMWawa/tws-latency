@@ -24,7 +24,7 @@ TWS Latency 是面向特定 Android 系统接口的本地蓝牙低延迟控制�
 
 2. **Shizuku 场景服务接口（`SceneClient` ↔ `SceneService`）**
    - `SceneService` 在启动时记录绑定方 UID 并校验其属于主用户应用 UID；`onTransact` 校验接口描述符与调用方 UID，非所属应用调用直接抛出 `SecurityException`（仅允许所属应用、root 或 shell 触发标准销毁事务）。
-   - 服务仅封装固定的 `Settings.System`（`is_game_mode`、`current_game_package`）读写/删除及 `Settings.Secure`（`is_game_mode`）、`persist.bluetooth.enablebitpool` 只读查询，不接受任意 Shell 命令或任意设置键名；单次子进程调用设有 4 秒超时，并对包名格式和模式取值（`""` / `"0"` / `"1"`）做白名单校验。
+   - 每次操作通过 `UserManager.isUserForeground()` 确认主用户仍在前台。服务仅封装固定的 `Settings.System`（`is_game_mode`、`current_game_package`）读写/删除及 `Settings.Secure`（`is_game_mode`）、`persist.bluetooth.enablebitpool` 只读查询，不接受任意 Shell 命令或任意设置键名；单次子进程调用设有 4 秒超时，并对包名格式和模式取值（`""` / `"0"` / `"1"`）做白名单校验。
 
 3. **状态恢复与系统限制**
    - 两条后端共享主用户蓝牙与游戏场景状态，因此均拒绝在副用户或工作资料中运行，并通过本地回滚日志（`scene_journal`）与启动计数占用标记（`direct_pending_boot`）保持互斥。

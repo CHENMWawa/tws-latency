@@ -28,9 +28,12 @@ final class DirectPolicy {
         if (paused) manual = false;
         suppressed = paused;
     }
-    boolean watches() { return !suppressed && rules != 0; }
+    // CONNECT uses route broadcasts. REPAIR can only act on our own request.
+    boolean needsPolling(boolean hasRoute, boolean owned) {
+        if (suppressed || (!hasRoute && !owned)) return false;
+        return (rules & (APPS | ALWAYS)) != 0 || (owned && (rules & REPAIR) != 0);
+    }
     void manualOn() { manual = true; suppressed = false; }
-    void manualOff() { manual = false; suppressed = true; }
     void forgetManual() { manual = false; }
     boolean wants() { return !suppressed && (manual || automatic()); }
     boolean mayEnter() { return !suppressed && !entryUsed && automatic(); }

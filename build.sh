@@ -7,7 +7,6 @@ deps=${DEPS_DIR:-$root/.deps}
 out=${OUT_DIR:-$root/build}
 AAPT=${AAPT:-aapt}
 ZIPALIGN=${ZIPALIGN:-zipalign}
-APKSIGNER=${APKSIGNER:-apksigner}
 JAVA=${JAVA:-java}
 mkdir -p -- "$out"
 work=$(mktemp -d)
@@ -54,24 +53,11 @@ PY
 "$ZIPALIGN" -c 4 "$work/unsigned.apk"
 "$AAPT" dump badging "$work/unsigned.apk" > "$work/badging.txt"
 "$AAPT" dump xmltree "$work/unsigned.apk" AndroidManifest.xml > "$work/manifest.txt"
+python3 tools/check_apk.py "$work/unsigned.apk" "$work/badging.txt" "$work/manifest.txt"
+cp -- "$work/badging.txt" "$work/manifest.txt" "$out/"
 if [[ -z ${APK_KEYSTORE:-} ]]; then
-    python3 tools/check_apk.py "$work/unsigned.apk" "$work/badging.txt" "$work/manifest.txt"
     cp -- "$work/unsigned.apk" "$out/tws-latency-unsigned.apk"
     echo "Unsigned (not installable): $out/tws-latency-unsigned.apk"
 else
-    : "${APK_KEY_ALIAS:?Set the keystore alias}" "${APK_KS_PASS:?Export the keystore password}"
-    export APK_KS_PASS
-    flags=()
-    if [[ -n ${APK_KEY_PASS:-} ]]; then export APK_KEY_PASS; flags+=(--key-pass env:APK_KEY_PASS); fi
-    "$APKSIGNER" sign --ks "$APK_KEYSTORE" --ks-key-alias "$APK_KEY_ALIAS" \
-        --ks-pass env:APK_KS_PASS "${flags[@]}" --v1-signing-enabled false \
-        --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
-        --out "$work/signed.apk" "$work/unsigned.apk"
-    "$APKSIGNER" verify --verbose --print-certs "$work/signed.apk" | tee "$work/signature.txt"
-    "$ZIPALIGN" -c 4 "$work/signed.apk"
-    python3 tools/check_apk.py "$work/signed.apk" "$work/badging.txt" "$work/manifest.txt"
-    cp -- "$work/signed.apk" "$out/tws-latency.apk"
-    cp -- "$work/signature.txt" "$out/"
-    (cd "$out" && sha256sum tws-latency.apk)
+    bash tools/sign_apk.sh "$work/unsigned.apk" "$out"
 fi
-cp -- "$work/badging.txt" "$work/manifest.txt" "$out/"
